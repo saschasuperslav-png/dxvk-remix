@@ -56,6 +56,7 @@
 #include "rtx_render/rtx_nsight_capture.h"
 #include "rtx_render/rtx_ray_reconstruction.h"
 #include "rtx_render/rtx_xess.h"
+#include "rtx_render/rtx_fsr.h"
 #include "rtx_render/rtx_rtxdi_rayquery.h"
 #include "rtx_render/rtx_restir_gi_rayquery.h"
 #include "rtx_render/rtx_spatially_hashed_radiance_cache.h"
@@ -296,6 +297,7 @@ namespace dxvk {
       {UpscalerType::NIS, "NIS"},
       {UpscalerType::TAAU, "TAA-U"},
       {UpscalerType::XeSS, "XeSS"},
+      {UpscalerType::FSR, "AMD FSR"},
   } });
 
   static auto upscalerDLSSCombo = RemixGui::ComboWithKey<UpscalerType>(
@@ -306,6 +308,7 @@ namespace dxvk {
       {UpscalerType::NIS, "NIS"},
       {UpscalerType::TAAU, "TAA-U"},
       {UpscalerType::XeSS, "XeSS"},
+      {UpscalerType::FSR, "AMD FSR"},
   } });
 
   RemixGui::ComboWithKey<DLSSProfile> dlssProfileCombo{
@@ -330,6 +333,18 @@ namespace dxvk {
         {DxvkDLSS::DLSSPreset::K, "K", "Transformer-based default for DLAA/Balanced/Quality modes. Best image quality at a higher performance cost."},
         {DxvkDLSS::DLSSPreset::L, "L", "Default for Ultra Performance mode."},
         {DxvkDLSS::DLSSPreset::M, "M", "Default for Performance mode."},
+    } }
+  };
+
+  RemixGui::ComboWithKey<FSRPreset> fsrPresetCombo{
+    "FSR Quality",
+    RemixGui::ComboWithKey<FSRPreset>::ComboEntries{ {
+        {FSRPreset::UltraPerf, "Ultra Performance"},
+        {FSRPreset::Performance, "Performance"},
+        {FSRPreset::Balanced, "Balanced"},
+        {FSRPreset::Quality, "Quality"},
+        {FSRPreset::NativeAA, "Native AA"},
+        {FSRPreset::Custom, "Custom"},
     } }
   };
 
@@ -455,6 +470,7 @@ namespace dxvk {
       { RtxFramePassStage::DLSSNR, "DLSSNR" },
       { RtxFramePassStage::NIS, "NIS" },
       { RtxFramePassStage::XeSS, "XeSS" },
+      { RtxFramePassStage::FSR, "FSR" },
       { RtxFramePassStage::TAA, "TAA" },
       { RtxFramePassStage::DustParticles, "DustParticles" },
       { RtxFramePassStage::Bloom, "Bloom" },
@@ -3893,6 +3909,21 @@ namespace dxvk {
           uint32_t inputHeight;
           xess.getInputSize(inputWidth, inputHeight);
           ImGui::TextWrapped(str::format("Render Resolution: ", inputWidth, "x", inputHeight).c_str());
+        } else if (RtxOptions::upscalerType() == UpscalerType::FSR) {
+          fsrPresetCombo.getKey(&DxvkFSR::FsrOptions::presetObject());
+          if (DxvkFSR::FsrOptions::preset() == FSRPreset::Custom) {
+            RemixGui::SliderFloat("Resolution Scale", &RtxOptions::resolutionScaleObject(), 0.1f, 1.0f, "%.2f");
+          }
+          RemixGui::Checkbox("Sharpening", &DxvkFSR::FsrOptions::enableSharpeningObject());
+          if (DxvkFSR::FsrOptions::enableSharpening()) {
+            RemixGui::SliderFloat("Sharpness", &DxvkFSR::FsrOptions::sharpnessObject(), 0.0f, 1.0f, "%.2f");
+          }
+          auto& fsr = ctx->getCommonObjects()->metaFSR();
+          uint32_t fsrInputWidth;
+          uint32_t fsrInputHeight;
+          fsr.getInputSize(fsrInputWidth, fsrInputHeight);
+          ImGui::TextWrapped(str::format("Render Resolution: ", fsrInputWidth, "x", fsrInputHeight).c_str());
+          ImGui::TextWrapped(str::format("Active upscaler: ", fsr.getProviderName()).c_str());
         } else if (RtxOptions::upscalerType() == UpscalerType::TAAU) {
         RemixGui::SliderFloat("Resolution scale", &RtxOptions::resolutionScaleObject(), 0.5f, 1.0f);
       }

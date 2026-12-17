@@ -32,6 +32,7 @@
 #include "rtx_render/rtx_reflex.h"
 #include "rtx_render/rtx_ray_reconstruction.h"
 #include "rtx_render/rtx_xess.h"
+#include "rtx_render/rtx_fsr.h"
 #include "rtx_render/rtx_postFx.h"
 #include "rtx_render/rtx_rtxdi_rayquery.h"
 #include "rtx_render/rtx_restir_gi_rayquery.h"
@@ -53,6 +54,7 @@ namespace dxvk {
   extern RemixGui::ComboWithKey<DLSSProfile> dlssProfileCombo;
   extern RemixGui::ComboWithKey<DxvkDLSS::DLSSPreset> dlssRenderPresetCombo;
   extern RemixGui::ComboWithKey<XeSSPreset> xessPresetCombo;
+  extern RemixGui::ComboWithKey<FSRPreset> fsrPresetCombo;
   extern RemixGui::ComboWithKey<SpatiallyHashedRadianceCache::QualityPreset> sharcQualityPresetCombo;
 
   // Combo boxes used only by the user menu
@@ -471,6 +473,23 @@ namespace dxvk {
           xess.getInputSize(inputWidth, inputHeight);
           ImGui::TextWrapped(str::format("Render Resolution: ", inputWidth, "x", inputHeight).c_str());
 
+          break;
+        }
+        case UpscalerType::FSR: {
+          fsrPresetCombo.getKey(&DxvkFSR::FsrOptions::presetObject());
+          if (DxvkFSR::FsrOptions::preset() == FSRPreset::Custom) {
+            RemixGui::SliderFloat("Resolution Scale", &RtxOptions::resolutionScaleObject(), 0.1f, 1.0f, "%.2f");
+          }
+          RemixGui::Checkbox("Sharpening", &DxvkFSR::FsrOptions::enableSharpeningObject());
+          if (DxvkFSR::FsrOptions::enableSharpening()) {
+            RemixGui::SliderFloat("Sharpness", &DxvkFSR::FsrOptions::sharpnessObject(), 0.0f, 1.0f, "%.2f");
+          }
+          auto& fsr = ctx->getCommonObjects()->metaFSR();
+          uint32_t inputWidth;
+          uint32_t inputHeight;
+          fsr.getInputSize(inputWidth, inputHeight);
+          ImGui::TextWrapped(str::format("Render Resolution: ", inputWidth, "x", inputHeight).c_str());
+          ImGui::TextWrapped(str::format("Active upscaler: ", fsr.getProviderName()).c_str());
           break;
         }
         case UpscalerType::None: {

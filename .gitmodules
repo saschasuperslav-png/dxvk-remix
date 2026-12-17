@@ -52,3 +52,7 @@
 [submodule "submodules/sharc"]
 	path = submodules/sharc
 	url = https://github.com/NVIDIAGameWorks/Spatial-Hash-Radiance-Cache.git
+[submodule "submodules/fsr-sdk"]
+	path = submodules/fsr-sdk
+	url = https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git
+	shallow = true

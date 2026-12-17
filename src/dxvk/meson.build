@@ -364,6 +364,8 @@ dxvk_src = files([
   'rtx_render/rtx_utils.h',
   'rtx_render/rtx_xess.cpp',
   'rtx_render/rtx_xess.h',
+  'rtx_render/rtx_fsr.cpp',
+  'rtx_render/rtx_fsr.h',
 
   'rtx_render/rtx_system_info.cpp',
   'rtx_render/rtx_system_info.h',
@@ -480,6 +482,13 @@ if not dxvk_is_woa
   )
 endif
 
+# AMD FSR SDK (headers only; amd_fidelityfx_*_vk.dll are loaded at runtime)
+fsr_dep = declare_dependency(
+  include_directories : include_directories(
+    '../../submodules/fsr-sdk/Kits/FidelityFX/api/include',
+    '../../submodules/fsr-sdk/Kits/FidelityFX/upscalers/include')
+)
+
 nrc_lib = dxvk_compiler.find_library('NRC_Vulkan', dirs : nrc_lib_path, required : true)
 
 nrc_dep = declare_dependency(
@@ -510,6 +519,7 @@ dxvk_deps = [ thread_dep, vkcommon_dep, dxvk_extradep, usd_dep, lssUsd_dep, nrc_
 
 if not dxvk_is_woa
   dxvk_deps += xess_dep
+  dxvk_deps += fsr_dep
 endif
 
 if enable_rtxio
@@ -532,7 +542,8 @@ dxvk_lib = static_library('dxvk', dxvk_src, dxvk_version, [generated_dxvk_shader
   include_directories : [ dxvk_include_path, dxvk_shader_include_path, rtxdi_include_path, remix_api_include_path, rtxcr_include_path, submodules_include_path ],
   override_options    : ['cpp_std='+dxvk_cpp_std],
   # Force switch statements over enums to either cover all cases or have a default case.
-  cpp_args            : dxvk_is_msvc ? ['/we4062', '/DREMIX_LIBRARY_EXPORTS=1'] : ['-Wswitch'],
+  # /bigobj: dxvk_imgui.cpp exceeds the default COFF section limit once the FSR menu is added
+  cpp_args            : dxvk_is_msvc ? ['/we4062', '/bigobj', '/DREMIX_LIBRARY_EXPORTS=1'] : ['-Wswitch'],
   cpp_pch             : ['pch/dxvk.pch.h']
   )
 

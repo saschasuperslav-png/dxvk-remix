@@ -72,7 +72,8 @@ namespace dxvk {
     DLSS,
     NIS,
     TAAU,
-    XeSS
+    XeSS,
+    FSR
   };
 
   enum class RaytraceModePreset {
@@ -103,6 +104,16 @@ namespace dxvk {
     Balanced,
     Quality,
     Fullscreen
+  };
+
+  enum class FSRPreset : int {
+    UltraPerf = 0,
+    Performance,
+    Balanced,
+    Quality,
+    NativeAA,
+    Custom,
+    Invalid
   };
 
   enum class TaauPreset : int {
@@ -1467,6 +1478,7 @@ namespace dxvk {
     static bool isNISEnabled() { return upscalerType() == UpscalerType::NIS; }
     static bool isTAAEnabled() { return upscalerType() == UpscalerType::TAAU; }
     static bool isXeSSEnabled() { return upscalerType() == UpscalerType::XeSS; }
+    static bool isFSREnabled() { return upscalerType() == UpscalerType::FSR; }
     
     static float getUniqueObjectDistanceSqr() { return uniqueObjectDistance() * uniqueObjectDistance(); }
     static uint32_t getNumFramesToPutLightsToSleep() { return numFramesToKeepLights() /2; }

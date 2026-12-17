@@ -36,6 +36,7 @@
 #include "rtx_texture_manager.h"
 #include "rtx_texture.h"
 #include "rtx_xess.h"
+#include "rtx_fsr.h"
 
 #include <assert.h>
 
@@ -206,12 +207,14 @@ namespace dxvk {
   float SceneManager::getTotalMipBias() {
     auto& resourceManager = m_device->getCommon()->getResources();
   
-    const bool temporalUpscaling = RtxOptions::isDLSSOrRayReconstructionEnabled() || RtxOptions::isXeSSEnabled() || RtxOptions::isTAAEnabled();
+    const bool temporalUpscaling = RtxOptions::isDLSSOrRayReconstructionEnabled() || RtxOptions::isXeSSEnabled() || RtxOptions::isFSREnabled() || RtxOptions::isTAAEnabled();
     
     float totalUpscaleMipBias = 0.0f;
     
     if (temporalUpscaling) {
-      if (RtxOptions::isXeSSEnabled()) {
+      if (RtxOptions::isFSREnabled()) {
+        totalUpscaleMipBias = -log2(resourceManager.getUpscaleRatio()) - 1.0f;
+      } else if (RtxOptions::isXeSSEnabled()) {
         // XeSS uses the new formula from the XeSS developer guide
         totalUpscaleMipBias = -log2(resourceManager.getUpscaleRatio());
         

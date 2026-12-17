@@ -32,6 +32,7 @@
 #include "rtx_render/rtx_composite.h"
 #include "rtx_render/rtx_debug_view.h"
 #include "rtx_render/rtx_xess.h"
+#include "rtx_render/rtx_fsr.h"
 
 #include "rtx_render/rtx_sparse_rendering.h"
 
@@ -559,6 +560,7 @@ namespace dxvk {
     m_nis(device),
     m_taa(device),
     m_xess(device),
+    m_fsr(device),
     m_composite(device),
     m_gpuCrash(device),
     m_debug_view(device),

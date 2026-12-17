@@ -31,6 +31,7 @@
 #include "rtx_matrix_helpers.h"
 #include "rtx_imgui.h"
 #include "rtx_xess.h"
+#include "rtx_fsr.h"
 
 /*
 *             Free/Debug Camera
@@ -808,6 +809,7 @@ namespace dxvk
     // Only apply jittering when DLSS/XeSS/TAA is enabled, or if forced by settings
     if (!RtxOptions::isDLSSOrRayReconstructionEnabled() &&
         !RtxOptions::isXeSSEnabled() &&
+        !RtxOptions::isFSREnabled() &&
         !RtxOptions::isTAAEnabled() &&
         !RtxOptions::forceCameraJitter()) {
       return Vector2{ 0, 0 };
@@ -829,6 +831,12 @@ namespace dxvk
       xessLength = std::max(xessLength, minLength);
       
       jitterSequenceLength = xessLength;
+    }
+
+    if (RtxOptions::isFSREnabled() && DxvkFSR::FsrOptions::useFsrJitterSequence() && m_renderResolution[0] > 0) {
+      // FSR guidance: phase count = ceil(8 * (displayWidth / renderWidth)^2)
+      const float ratio = static_cast<float>(m_finalResolution[0]) / m_renderResolution[0];
+      jitterSequenceLength = std::max(8u, static_cast<uint32_t>(std::ceil(8.0f * ratio * ratio)));
     }
     
     return calculateHaltonJitter(jitterFrameIdx, jitterSequenceLength);

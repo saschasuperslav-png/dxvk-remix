@@ -42,6 +42,9 @@
 #include "util_local_data.h"
 #include "util_crash_report.h"
 
+// AbortTrace (diagnostic): defined at the end of this file
+namespace dxvk { namespace abort_trace { void preloadSymbols(); } }
+
 #ifndef REMIX_SENTRY_ENABLED
 #define REMIX_SENTRY_ENABLED 1
 #endif
@@ -634,6 +637,7 @@ namespace sentry {
   }
 
   void onFirstFrame() {
+    ::dxvk::abort_trace::preloadSymbols();
     if (!isSentryActive()) {
       return;
     }
@@ -888,7 +892,7 @@ namespace sentry {
 
   void setVulkanLayersAndExtensionsContext(const std::vector<std::string>&, const std::vector<std::string>&) {}
 
-  void onFirstFrame() {}
+  void onFirstFrame() { ::dxvk::abort_trace::preloadSymbols(); }
 
   void runUploadHelper(const char*, const char*) {}
 
@@ -900,3 +904,251 @@ namespace sentry {
 } // namespace dxvk
 
 #endif
+
+// ---------------------------------------------------------------------------
+// AbortTrace (diagnostic addition, not part of upstream):
+// 1) abort(), std::terminate(), pure virtual calls and CRT invalid-parameter
+//    failures in this module's C runtime: the reason and the call stack go to
+//    remix-dxvk.log ("AbortTrace:" lines), then an exception is raised so
+//    crashpad writes a minidump.
+// 2) Every process exit, including exit()/ExitProcess()/abort() from other
+//    modules that have their own C runtime: when this DLL is unloaded during
+//    process exit, the call stack of the exiting thread is appended to
+//    abort-trace.txt next to this DLL (.trex). Symbols are preloaded at the
+//    first frame, because loading them during process exit (under the loader
+//    lock) is not safe; the exit path only looks them up.
+// ---------------------------------------------------------------------------
+#include <dbghelp.h>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include "util_error.h"
+
+namespace dxvk {
+namespace abort_trace {
+namespace {
+
+  std::atomic<bool> g_inHandler { false };
+  std::atomic<bool> g_symbolsAttempted { false };
+  std::atomic<bool> g_symbolsReady { false };
+
+  typedef DWORD (WINAPI* PFN_SymSetOptions)(DWORD);
+  typedef BOOL  (WINAPI* PFN_SymInitialize)(HANDLE, PCSTR, BOOL);
+  typedef BOOL  (WINAPI* PFN_SymFromAddr)(HANDLE, DWORD64, PDWORD64, PSYMBOL_INFO);
+  typedef BOOL  (WINAPI* PFN_SymGetLineFromAddr64)(HANDLE, DWORD64, PDWORD, PIMAGEHLP_LINE64);
+  typedef DWORD64 (WINAPI* PFN_SymLoadModuleEx)(HANDLE, HANDLE, PCSTR, PCSTR, DWORD64, DWORD, PMODLOAD_DATA, DWORD);
+
+  PFN_SymFromAddr          g_symFromAddr = nullptr;
+  PFN_SymGetLineFromAddr64 g_symGetLine  = nullptr;
+  CRITICAL_SECTION         g_symLock;   // DbgHelp is not thread-safe
+
+  HMODULE ownModule() {
+    HMODULE mod = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCSTR>(&ownModule), &mod);
+    return mod;
+  }
+
+  // Symbols are only loaded for this module (d3d9.dll / d3d9.pdb); other modules show module+offset
+  bool isOwnFrame(const void* addr) {
+    HMODULE mod = nullptr;
+    return GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              static_cast<LPCSTR>(addr), &mod) && mod != nullptr && mod == ownModule();
+  }
+
+  std::string moduleAndOffset(const void* addr) {
+    char buf[MAX_PATH + 64];
+    HMODULE mod = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCSTR>(addr), &mod) && mod != nullptr) {
+      char path[MAX_PATH] = {};
+      GetModuleFileNameA(mod, path, MAX_PATH);
+      const char* name = std::strrchr(path, '\\');
+      name = name ? name + 1 : path;
+      std::snprintf(buf, sizeof(buf), "%s+0x%llx", name,
+                    static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(addr) - reinterpret_cast<uintptr_t>(mod)));
+    } else {
+      std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(addr)));
+    }
+    return buf;
+  }
+
+  // Folder of the module this code lives in (the .trex folder holding d3d9.dll and d3d9.pdb)
+  std::string ownModuleDir() {
+    HMODULE mod = nullptr;
+    char path[MAX_PATH] = {};
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(&ownModuleDir), &mod) && mod != nullptr) {
+      GetModuleFileNameA(mod, path, MAX_PATH);
+      char* slash = std::strrchr(path, '\\');
+      if (slash) *slash = '\0';
+    }
+    return path;
+  }
+
+  // "  #i module+0xoffset  Function  (file:line)"; symbols only if preloaded
+  std::string describeFrame(unsigned index, void* frame) {
+    std::string line = str::format("  #", index, " ", moduleAndOffset(frame));
+    if (g_symbolsReady.load(std::memory_order_acquire) && g_symFromAddr && isOwnFrame(frame)) {
+      EnterCriticalSection(&g_symLock);
+      alignas(SYMBOL_INFO) char symBuf[sizeof(SYMBOL_INFO) + 512] = {};
+      auto* sym = reinterpret_cast<SYMBOL_INFO*>(symBuf);
+      sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+      sym->MaxNameLen = 511;
+      DWORD64 displacement = 0;
+      const DWORD64 address = reinterpret_cast<DWORD64>(frame);
+      if (g_symFromAddr(GetCurrentProcess(), address, &displacement, sym)) {
+        line += str::format("  ", sym->Name);
+      }
+      IMAGEHLP_LINE64 src = {};
+      src.SizeOfStruct = sizeof(src);
+      DWORD lineDisp = 0;
+      if (g_symGetLine && g_symGetLine(GetCurrentProcess(), address, &lineDisp, &src) && src.FileName) {
+        line += str::format("  (", src.FileName, ":", src.LineNumber, ")");
+      }
+      LeaveCriticalSection(&g_symLock);
+    }
+    return line;
+  }
+
+  void logStack() {
+    void* frames[62] = {};
+    const USHORT count = RtlCaptureStackBackTrace(2, 62, frames, nullptr);
+    Logger::err(str::format("AbortTrace: call stack (", count, " frames, symbols ",
+                            g_symbolsReady.load() ? "loaded" : "not loaded", "):"));
+    for (USHORT i = 0; i < count; i++) {
+      Logger::err(describeFrame(i, frames[i]));
+    }
+  }
+
+  // Runs while this DLL is unloaded during process exit, on the thread that ends the process.
+  // Writes with plain Win32 calls so it does not depend on the logger still being alive.
+  void writeExitTrace() {
+    void* frames[62] = {};
+    const USHORT count = RtlCaptureStackBackTrace(0, 62, frames, nullptr);
+    const std::string path = ownModuleDir() + "\\abort-trace.txt";
+    HANDLE file = CreateFileA(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+      return;
+    }
+    SYSTEMTIME t = {};
+    GetLocalTime(&t);
+    char header[160];
+    std::snprintf(header, sizeof(header),
+                  "==== process exit %04u-%02u-%02u %02u:%02u:%02u, thread %lu, %u frames, symbols %s\r\n",
+                  t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
+                  static_cast<unsigned long>(GetCurrentThreadId()), static_cast<unsigned>(count),
+                  g_symbolsReady.load() ? "loaded" : "not loaded");
+    std::string text = header;
+    for (USHORT i = 0; i < count; i++) {
+      text += describeFrame(i, frames[i]);
+      text += "\r\n";
+    }
+    DWORD written = 0;
+    WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+    CloseHandle(file);
+  }
+
+  void describeCurrentException() {
+    std::exception_ptr ep = std::current_exception();
+    if (!ep) {
+      return;
+    }
+    try {
+      std::rethrow_exception(ep);
+    } catch (const DxvkError& e) {
+      Logger::err("AbortTrace: active exception: DxvkError: " + e.message());
+    } catch (const std::exception& e) {
+      Logger::err(std::string("AbortTrace: active exception: std::exception: ") + e.what());
+    } catch (...) {
+      Logger::err("AbortTrace: active exception of unknown type");
+    }
+  }
+
+  [[noreturn]] void report(const char* what, DWORD sehCode) {
+    if (g_inHandler.exchange(true)) {
+      std::_Exit(3);
+    }
+    Logger::err(str::format("AbortTrace: ", what, " (thread ", GetCurrentThreadId(), ")"));
+    describeCurrentException();
+    preloadSymbols();   // not under the loader lock here, so loading is fine
+    logStack();
+    Logger::err("AbortTrace: raising exception so crashpad writes a minidump");
+    RaiseException(sehCode, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+    std::_Exit(3);
+  }
+
+  void __cdecl onAbortSignal(int) { report("abort() was called", 0xE0AB0003u); }
+  void onTerminate() { report("std::terminate() was called (uncaught C++ exception?)", 0xE0AB0004u); }
+  void __cdecl onPureCall() { report("pure virtual function call", 0xE0AB0005u); }
+  void __cdecl onInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) {
+    report("CRT invalid parameter", 0xE0AB0006u);
+  }
+
+  struct Installer {
+    Installer() {
+      InitializeCriticalSection(&g_symLock);
+      std::signal(SIGABRT, onAbortSignal);
+      std::set_terminate(onTerminate);
+      _set_purecall_handler(onPureCall);
+      _set_invalid_parameter_handler(onInvalidParameter);
+      _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    }
+    ~Installer() {
+      writeExitTrace();
+    }
+  };
+  const Installer g_installer;
+
+} // anonymous namespace
+
+  void preloadSymbols() {
+    if (g_symbolsAttempted.exchange(true)) {
+      return;
+    }
+    HMODULE dbghelp = LoadLibraryA("dbghelp.dll");
+    if (!dbghelp) {
+      Logger::warn("AbortTrace: dbghelp.dll not available, call stacks will show module+offset only");
+      return;
+    }
+    auto symSetOptions = reinterpret_cast<PFN_SymSetOptions>(GetProcAddress(dbghelp, "SymSetOptions"));
+    auto symInitialize = reinterpret_cast<PFN_SymInitialize>(GetProcAddress(dbghelp, "SymInitialize"));
+    auto symLoadModule = reinterpret_cast<PFN_SymLoadModuleEx>(GetProcAddress(dbghelp, "SymLoadModuleEx"));
+    g_symFromAddr = reinterpret_cast<PFN_SymFromAddr>(GetProcAddress(dbghelp, "SymFromAddr"));
+    g_symGetLine = reinterpret_cast<PFN_SymGetLineFromAddr64>(GetProcAddress(dbghelp, "SymGetLineFromAddr64"));
+    if (!symSetOptions || !symInitialize || !symLoadModule || !g_symFromAddr) {
+      Logger::warn("AbortTrace: dbghelp.dll lacks required functions, call stacks will show module+offset only");
+      return;
+    }
+    // Only this module's symbols are loaded, and they are loaded now (by looking up one address),
+    // so nothing has to be read from disk later during process exit.
+    symSetOptions(SYMOPT_UNDNAME | SYMOPT_LOAD_LINES | SYMOPT_FAIL_CRITICAL_ERRORS | SYMOPT_DEFERRED_LOADS);
+    const std::string searchPath = ownModuleDir();
+    char modulePath[MAX_PATH] = {};
+    GetModuleFileNameA(ownModule(), modulePath, MAX_PATH);
+    EnterCriticalSection(&g_symLock);
+    bool ok = symInitialize(GetCurrentProcess(), searchPath.empty() ? nullptr : searchPath.c_str(), FALSE) != FALSE;
+    if (ok) {
+      ok = symLoadModule(GetCurrentProcess(), nullptr, modulePath, nullptr,
+                         reinterpret_cast<DWORD64>(ownModule()), 0, nullptr, 0) != 0;
+    }
+    if (ok) {
+      alignas(SYMBOL_INFO) char symBuf[sizeof(SYMBOL_INFO) + 256] = {};
+      auto* sym = reinterpret_cast<SYMBOL_INFO*>(symBuf);
+      sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+      sym->MaxNameLen = 255;
+      DWORD64 displacement = 0;
+      ok = g_symFromAddr(GetCurrentProcess(), reinterpret_cast<DWORD64>(&preloadSymbols), &displacement, sym) != FALSE;
+    }
+    LeaveCriticalSection(&g_symLock);
+    g_symbolsReady.store(ok, std::memory_order_release);
+    Logger::info(str::format("AbortTrace: symbols ", ok ? "preloaded" : "could not be loaded",
+                             " (search path: ", searchPath, ")"));
+  }
+
+} // namespace abort_trace
+} // namespace dxvk

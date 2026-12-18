@@ -1325,8 +1325,19 @@ namespace dxvk {
     fsrFrameGen.waitForPresents();
     
     // Destroy old FFX contexts - this releases the swapchain proxy
+    const bool proxyOwnedSwapchain = fsrFrameGen.isSwapchainContextCreated();
     fsrFrameGen.destroyContexts();
     m_contextCreated = false;
+
+    // The FFX swap chain context owns the swap chain it wrapped and destroys it
+    // together with the context. m_swapchain is now a dangling handle; the base
+    // implementation would pass it to vkDestroySwapchainKHR a second time, which
+    // crashes the driver (seen on alt-tab under Proton). Drop the handle and free
+    // only our own image views and semaphores, as the destructor already does.
+    if (proxyOwnedSwapchain) {
+      m_swapchain = VK_NULL_HANDLE;
+      destroySwapchain();
+    }
     
     // Now call base implementation to create a new normal swapchain
     VkResult result = vk::Presenter::recreateSwapChain(desc);
@@ -1338,6 +1349,23 @@ namespace dxvk {
     
     // Update display size
     fsrFrameGen.setDisplaySize({ desc.imageExtent.width, desc.imageExtent.height });
+
+    // Only wrap the swap chain when frame generation can actually run. Under
+    // winevulkan createFFXContexts() disables FSR FG for the session because of
+    // present deadlocks, but this path used to install the FFX proxy anyway, so
+    // every present went through it. Without a swap chain (zero-sized window)
+    // there is nothing to wrap. presentImage() creates the contexts lazily once
+    // frame generation is enabled.
+    if (!m_disableFsrFgForSession && ::GetModuleHandleA("winevulkan.dll") != nullptr) {
+      Logger::warn("FSR FG Presenter: winevulkan detected, disabling FSR FG for this session to avoid present deadlocks");
+      m_disableFsrFgForSession = true;
+    }
+
+    if (m_disableFsrFgForSession || !DxvkFSRFrameGen::enable() || m_swapchain == VK_NULL_HANDLE) {
+      m_currentExtent = desc.imageExtent;
+      m_recreatingSwapchain = false;
+      return result;
+    }
     
     // Re-wrap swapchain and re-create frame generation context with new display params.
     VkPhysicalDevice physDevice = m_device->adapter()->handle();

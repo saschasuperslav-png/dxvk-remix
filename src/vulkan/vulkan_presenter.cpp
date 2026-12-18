@@ -673,7 +673,9 @@ namespace dxvk::vk {
       m_vkd->vkDestroySemaphore(m_vkd->device(), sem.present, nullptr);
     }
 
-    m_vkd->vkDestroySwapchainKHR(m_vkd->device(), m_swapchain, nullptr);
+    // The handle may already be gone (taken over and destroyed by the FSR FG proxy)
+    if (m_swapchain)
+      m_vkd->vkDestroySwapchainKHR(m_vkd->device(), m_swapchain, nullptr);
 
     m_images.clear();
     m_semaphores.clear();

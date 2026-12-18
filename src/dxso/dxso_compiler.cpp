@@ -3926,8 +3926,12 @@ void DxsoCompiler::emitControlFlowGenericLoop(
       m_module.setDebugName(useCustom, "custom_vertex_transform_enabled");
       m_module.decorateSpecId(useCustom, getSpecId(D3D9SpecConstantId::CustomVertexTransformEnabled));
 
-      // Explicit select (result vec4, scalar bool condition)
-      const uint32_t chosenPos = m_module.opSelect(vec4TypeId, useCustom, projPosId, oldPos);
+      // SPIR-V 1.3 requires the select condition to match the vec4 result,
+      // so expand the scalar spec-bool to bvec4 first.
+      const uint32_t bvec4TypeId = m_module.defVectorType(m_module.defBoolType(), 4);
+      const std::array<uint32_t, 4> useCustomVec = { useCustom, useCustom, useCustom, useCustom };
+      const uint32_t useCustom4 = m_module.opCompositeConstruct(bvec4TypeId, useCustomVec.size(), useCustomVec.data());
+      const uint32_t chosenPos = m_module.opSelect(vec4TypeId, useCustom4, projPosId, oldPos);
       m_module.opStore(m_vs.oPos.id, chosenPos);
     }
 
@@ -3950,8 +3954,11 @@ void DxsoCompiler::emitControlFlowGenericLoop(
       m_module.setDebugName(jitterOn, "clip_space_jitter_enabled");
       m_module.decorateSpecId(jitterOn, getSpecId(D3D9SpecConstantId::ClipSpaceJitterEnabled));
 
-      // Explicit select
-      const uint32_t finalPos = m_module.opSelect(vec4TypeId, jitterOn, jittered, pos0);
+      // Expand the scalar spec-bool to bvec4 (SPIR-V 1.3 select rules)
+      const uint32_t bvec4TypeId = m_module.defVectorType(m_module.defBoolType(), 4);
+      const std::array<uint32_t, 4> jitterOnVec = { jitterOn, jitterOn, jitterOn, jitterOn };
+      const uint32_t jitterOn4 = m_module.opCompositeConstruct(bvec4TypeId, jitterOnVec.size(), jitterOnVec.data());
+      const uint32_t finalPos = m_module.opSelect(vec4TypeId, jitterOn4, jittered, pos0);
       m_module.opStore(m_vs.oPos.id, finalPos);
     }
   }

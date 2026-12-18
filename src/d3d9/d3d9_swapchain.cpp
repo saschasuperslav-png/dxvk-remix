@@ -1295,6 +1295,16 @@ namespace dxvk {
 
       while (status != VK_SUCCESS) {
         RecreateSwapChain(m_vsync);
+
+        // The window can report a zero-sized surface (minimized, alt-tab, or a
+        // fullscreen mode switch under Wine). The presenter then has no swap
+        // chain and no semaphores, and acquiring would index an empty vector.
+        // Skip this frame like upstream DXVK does. The frame was not presented,
+        // so roll the frame id back to keep the frame latency fence reachable.
+        if (!presenter->hasSwapChain()) {
+          --m_frameId;
+          return;
+        }
         
         // NV-DXVK start: DLFG integration
         info = presenter->info();

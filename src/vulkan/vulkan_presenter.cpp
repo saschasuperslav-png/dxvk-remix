@@ -98,6 +98,11 @@ namespace dxvk::vk {
                                        ) {
     ScopedCpuProfileZone();
 
+    // No swap chain (zero-sized window): there is nothing to acquire. Report it
+    // as out of date so the caller recreates or skips instead of throwing.
+    if (m_semaphores.empty())
+      return VK_ERROR_OUT_OF_DATE_KHR;
+
     sync = m_semaphores.at(m_frameIndex);
 
     // NV-DXVK start: DLFG integration
@@ -145,6 +150,9 @@ namespace dxvk::vk {
     ScopedCpuProfileZone();
     // NV-DXVK start: DLFG integration
     PresenterSync sync;
+
+    if (m_semaphores.empty())
+      return VK_ERROR_OUT_OF_DATE_KHR;
     
     sync = m_semaphores.at(m_frameIndex);
     // NV-DXVK end

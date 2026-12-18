@@ -1175,6 +1175,10 @@ namespace dxvk {
     if (m_contextCreated) {
       PFN_vkAcquireNextImageKHR replacedAcquire = fsrFrameGen.getReplacedAcquireNextImageKHR();
       if (replacedAcquire != nullptr) {
+        // No swap chain (zero-sized window): nothing to acquire
+        if (m_semaphores.empty())
+          return VK_ERROR_OUT_OF_DATE_KHR;
+
         sync = m_semaphores.at(m_frameIndex);
 
         if (m_acquireStatus == VK_NOT_READY) {
@@ -1228,6 +1232,11 @@ namespace dxvk {
     if (m_contextCreated) {
       PFN_vkQueuePresentKHR replacedPresent = fsrFrameGen.getReplacedQueuePresentKHR();
       if (replacedPresent != nullptr) {
+        // No swap chain (zero-sized window): avoid .at() on an empty vector
+        // and the modulo by zero below
+        if (m_semaphores.empty())
+          return VK_ERROR_OUT_OF_DATE_KHR;
+
         vk::PresenterSync sync = m_semaphores.at(m_frameIndex);
 
         VkPresentInfoKHR info = {};

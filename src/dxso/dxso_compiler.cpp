@@ -3854,18 +3854,9 @@ void DxsoCompiler::emitControlFlowGenericLoop(
       // Transform the normal
       normal0 = m_module.opMatrixTimesVector(vec3typeId, normalTransformId, normal0);
 
-      // Expand to vec4
-      {
-        std::array<uint32_t, 4> normalIndices = {
-          m_module.opCompositeExtract(floatTypeId, normal0, 1, &indices[0]),
-          m_module.opCompositeExtract(floatTypeId, normal0, 1, &indices[1]),
-          m_module.opCompositeExtract(floatTypeId, normal0, 1, &indices[2]),
-          m_module.opCompositeExtract(floatTypeId, normal0, 1, &indices[2]),
-        };
-        normal0 = m_module.opCompositeConstruct(vec4TypeId, normalIndices.size(), normalIndices.data());
-      }
-
-      // Ensure normal0 is vec3 here
+      // normal0 is already a vec3 here, which matches the vec3 Normal0 member of
+      // CapturedVertex. Storing a vec4 through a vec3 pointer is invalid SPIR-V and
+      // crashes RADV in radv_shader_spirv_to_nir during pipeline creation.
       emitVertexCaptureWrite(vertexIndex, CapturedVertexMembers::Normal0, normal0, getVectorTypeId({ DxsoScalarType::Float32, 3 }));
     }
 

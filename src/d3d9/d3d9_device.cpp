@@ -3960,8 +3960,8 @@ namespace dxvk {
     m_implicitSwapchain->Invalidate(pPresentationParameters->hDeviceWindow);
 
     try {
-      auto* swapchain = new D3D9SwapChainEx(this, pPresentationParameters, pFullscreenDisplayMode);
-      *ppSwapChain = ref(swapchain);
+      Com<D3D9SwapChainEx> swapchain = new D3D9SwapChainEx(this, pPresentationParameters, pFullscreenDisplayMode);
+      *ppSwapChain = swapchain.ref();
     }
     catch (const DxvkError & e) {
       Logger::err(e.message());

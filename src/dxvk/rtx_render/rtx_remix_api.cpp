@@ -2880,8 +2880,17 @@ extern "C"
       dxvk::fork_hooks::remixApiVtableInit(interf);
     }
     static_assert(sizeof(interf) == 368, "Add/remove function registration");
+    static_assert(offsetof(remixapi_Interface, CreateRetainedInstances) == 328, "0.1000.0..6 interface size");
 
-    *out_result = interf;
+    // 0.1000.7 (commit bde0b307) appended the five RetainedInstances slots (40 bytes) to
+    // remixapi_Interface. Callers built against 0.1000.0..6 only allocated 328 bytes, so
+    // writing the full 368-byte struct would overwrite 40 bytes past *out_result.
+    const size_t copySize = (REMIXAPI_VERSION_GET_MAJOR(info->version) == 0 &&
+                             REMIXAPI_VERSION_GET_MINOR(info->version) == 1000 &&
+                             REMIXAPI_VERSION_GET_PATCH(info->version) < 7)
+      ? offsetof(remixapi_Interface, CreateRetainedInstances)
+      : sizeof(interf);
+    std::memcpy(out_result, &interf, copySize);
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 

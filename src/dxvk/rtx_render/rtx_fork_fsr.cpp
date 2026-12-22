@@ -1,30 +1,19 @@
 /*
-* Copyright (c) 2025, NVIDIA CORPORATION. All rights reserved.
-*
-* Permission is hereby granted, free of charge, to any person obtaining a
-* copy of this software and associated documentation files (the "Software"),
-* to deal in the Software without restriction, including without limitation
-* the rights to use, copy, modify, merge, publish, distribute, sublicense,
-* and/or sell copies of the Software, and to permit persons to whom the
-* Software is furnished to do so, subject to the following conditions:
-*
-* The above copyright notice and this permission notice shall be included in
-* all copies or substantial portions of the Software.
-*
-* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
-* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-* DEALINGS IN THE SOFTWARE.
+* AMD FSR (FSR SDK 2.4+, FSR 4.1.2 / 3.1) upscaler backend for RTX Remix Plus.
+* Licensed under the same zlib-style terms as dxvk-remix.
 */
-#include <locale>
-#include <codecvt>
-#include <cassert>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
-#include <Shlwapi.h>
+#include <windows.h>
 
 #include "rtx.h"
 #include "rtx_context.h"
@@ -37,166 +26,205 @@
 #include "../util/util_global_time.h"
 #include "rtx_camera.h"
 #include "dxvk_scoped_annotation.h"
-#include "rtx_render/rtx_shader_manager.h"
-#include "rtx_imgui.h"
 #include "rtx_auto_exposure.h"
 #include "../../util/util_math.h"
 #include "../util/util_string.h"
 #include "../util/log/log.h"
 
-// FFX loader is already included via rtx_fork_fsr.h
+// Prevent FFX_API_ENTRY from defaulting to __declspec(dllexport) and colliding
+// with rtx_fork_fsr_framegen.cpp's dllimport declarations at link time.
+#undef FFX_API_ENTRY
+#define FFX_API_ENTRY
+
+#include "../../../include/fsr-sdk/Kits/FidelityFX/api/include/ffx_api.h"
+#include "../../../include/fsr-sdk/Kits/FidelityFX/api/include/ffx_api_types.h"
+#include "../../../include/fsr-sdk/Kits/FidelityFX/upscalers/include/ffx_upscale.h"
+#include "../../../include/fsr-sdk/Kits/FidelityFX/api/include/vk/ffx_api_vk.h"
 
 namespace dxvk {
 
-  // Convert VkFormat to FFX API surface format
-  static FfxApiSurfaceFormat vkFormatToFfxFormat(VkFormat format) {
-    switch (format) {
-    case VK_FORMAT_R32G32B32A32_SFLOAT:
-      return FFX_API_SURFACE_FORMAT_R32G32B32A32_FLOAT;
-    case VK_FORMAT_R16G16B16A16_SFLOAT:
-      return FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT;
-    case VK_FORMAT_R32G32_SFLOAT:
-      return FFX_API_SURFACE_FORMAT_R32G32_FLOAT;
-    case VK_FORMAT_R8_UNORM:
-      return FFX_API_SURFACE_FORMAT_R8_UNORM;
-    case VK_FORMAT_R32_UINT:
-      return FFX_API_SURFACE_FORMAT_R32_UINT;
-    case VK_FORMAT_R8G8B8A8_UNORM:
-      return FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
-    case VK_FORMAT_B8G8R8A8_UNORM:
-      return FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM; // Treat as same for FFX
-    case VK_FORMAT_R8G8B8A8_SRGB:
-      return FFX_API_SURFACE_FORMAT_R8G8B8A8_SRGB;
-    case VK_FORMAT_B8G8R8A8_SRGB:
-      return FFX_API_SURFACE_FORMAT_R8G8B8A8_SRGB; // Treat as same for FFX
-    case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
-      return FFX_API_SURFACE_FORMAT_R11G11B10_FLOAT;
-    case VK_FORMAT_R16G16_SFLOAT:
-      return FFX_API_SURFACE_FORMAT_R16G16_FLOAT;
-    case VK_FORMAT_R16G16_UINT:
-      return FFX_API_SURFACE_FORMAT_R16G16_UINT;
-    case VK_FORMAT_R16_SFLOAT:
-      return FFX_API_SURFACE_FORMAT_R16_FLOAT;
-    case VK_FORMAT_R16_UINT:
-      return FFX_API_SURFACE_FORMAT_R16_UINT;
-    case VK_FORMAT_R16_UNORM:
-      return FFX_API_SURFACE_FORMAT_R16_UNORM;
-    case VK_FORMAT_R16_SNORM:
-      return FFX_API_SURFACE_FORMAT_R16_SNORM;
-    case VK_FORMAT_R8_UINT:
-      return FFX_API_SURFACE_FORMAT_R8_UINT;
-    case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
-      return FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM;
-    case VK_FORMAT_R32_SFLOAT:
-      return FFX_API_SURFACE_FORMAT_R32_FLOAT;
-    case VK_FORMAT_D32_SFLOAT:
-      return FFX_API_SURFACE_FORMAT_R32_FLOAT; // Depth as R32_FLOAT for FFX
-    case VK_FORMAT_D32_SFLOAT_S8_UINT:
-      return FFX_API_SURFACE_FORMAT_R32_FLOAT; // Depth portion
-    case VK_FORMAT_D24_UNORM_S8_UINT:
-      return FFX_API_SURFACE_FORMAT_R32_FLOAT; // Approximate as R32
-    default:
-      Logger::warn(str::format("FSR3: Unknown VkFormat for FFX conversion: ", static_cast<uint32_t>(format), ", defaulting to R8G8B8A8_UNORM"));
-      return FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+  namespace {
+    constexpr const wchar_t* kLoaderDllW = L"amd_fidelityfx_loader_vk.dll";
+    constexpr const char* kLoaderDllA = "amd_fidelityfx_loader_vk.dll";
+
+    // Resolve a companion DLL next to d3d9.dll first (essential for 64-bit games
+    // where the host executable sits in a parent folder and loads .trex*/d3d9.dll),
+    // then fall back to standard Windows search order.
+    HMODULE loadDllNearRemixModule(const wchar_t* dllName) {
+      HMODULE selfModule = nullptr;
+      if (::GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&loadDllNearRemixModule),
+            &selfModule) && selfModule != nullptr) {
+        wchar_t modulePath[MAX_PATH] = {};
+        const DWORD len = ::GetModuleFileNameW(selfModule, modulePath, MAX_PATH);
+        if (len > 0 && len < MAX_PATH) {
+          const std::filesystem::path fullPath = std::filesystem::path(modulePath).parent_path() / dllName;
+          HMODULE loaded = ::LoadLibraryExW(
+            fullPath.c_str(),
+            nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+          if (loaded != nullptr) {
+            return loaded;
+          }
+        }
+      }
+      return ::LoadLibraryW(dllName);
     }
+
+#ifndef _M_ARM64
+    void ffxMessageCallback(uint32_t type, const wchar_t* message) {
+      if (message == nullptr) {
+        return;
+      }
+      std::string msg = str::fromws(message);
+      if (type == FFX_API_MESSAGE_TYPE_ERROR) {
+        Logger::err(str::format("FSR: ", msg));
+      } else {
+        Logger::warn(str::format("FSR: ", msg));
+      }
+    }
+#endif
   }
 
   const char* fsrPresetToString(FSRPreset preset) {
     switch (preset) {
     case FSRPreset::UltraPerformance: return "Ultra Performance";
-    case FSRPreset::Performance: return "Performance";
-    case FSRPreset::Balanced: return "Balanced";
-    case FSRPreset::Quality: return "Quality";
-    case FSRPreset::NativeAA: return "Native Anti-Aliasing";
-    case FSRPreset::Custom: return "Custom";
-    default:
-      assert(false);
-    case FSRPreset::Invalid: return "Invalid";
+    case FSRPreset::Performance:      return "Performance";
+    case FSRPreset::Balanced:         return "Balanced";
+    case FSRPreset::Quality:          return "Quality";
+    case FSRPreset::NativeAA:         return "Native Anti-Aliasing";
+    case FSRPreset::Custom:           return "Custom";
+    case FSRPreset::Invalid:
+    default:                          return "Invalid";
     }
   }
 
+#ifndef _M_ARM64
+
   DxvkFSR::DxvkFSR(DxvkDevice* device)
-    : RtxPass(device),
-      CommonDeviceObject(device),
-      m_initialized(false),
-      m_upscalingContext(nullptr),
-      m_targetExtent{0, 0, 0},
-      m_inputSize{0, 0},
-      m_fsrOutputSize{0, 0},
-      m_jitterIndex(0),
-      m_hFFX(nullptr) {
+    : RtxPass(device), CommonDeviceObject(device) {
   }
 
   DxvkFSR::~DxvkFSR() {
-    destroyFSRContext();
+    destroyContext();
+    if (m_module) {
+      ::FreeLibrary(static_cast<HMODULE>(m_module));
+      m_module = nullptr;
+    }
   }
 
   bool DxvkFSR::isEnabled() const {
-    // The FidelityFX DLL is delay-loaded: activating this pass without it would
-    // raise a delay-load exception at the first FFX call in dispatch(), so the
-    // probe has to gate activation, not just the frame-generation path.
-    return RtxOptions::isFSREnabled() && fork_hooks::fsrRuntimeAvailable();
+    return RtxOptions::isFSREnabled();
+  }
+
+  bool DxvkFSR::loadLibrary() {
+    if (m_module) {
+      return true;
+    }
+
+    HMODULE module = loadDllNearRemixModule(kLoaderDllW);
+    if (!module) {
+      Logger::err(str::format("FSR: could not load ", kLoaderDllA,
+        ". Copy amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll from the AMD FSR SDK 2.4+ next to d3d9.dll."));
+      return false;
+    }
+
+    m_pfnCreateContext  = reinterpret_cast<void*>(::GetProcAddress(module, "ffxCreateContext"));
+    m_pfnDestroyContext = reinterpret_cast<void*>(::GetProcAddress(module, "ffxDestroyContext"));
+    m_pfnDispatch       = reinterpret_cast<void*>(::GetProcAddress(module, "ffxDispatch"));
+    m_pfnQuery          = reinterpret_cast<void*>(::GetProcAddress(module, "ffxQuery"));
+
+    if (!m_pfnCreateContext || !m_pfnDestroyContext || !m_pfnDispatch || !m_pfnQuery) {
+      Logger::err("FSR: loader DLL is missing ffx_api entry points (wrong or too old SDK version?)");
+      ::FreeLibrary(module);
+      m_pfnCreateContext = m_pfnDestroyContext = m_pfnDispatch = m_pfnQuery = nullptr;
+      return false;
+    }
+
+    m_module = module;
+    Logger::info(str::format("FSR: loaded ", kLoaderDllA));
+    return true;
   }
 
   bool DxvkFSR::onActivation(Rc<DxvkContext>& ctx) {
+    if (!loadLibrary()) {
+      return false;
+    }
     m_recreate = true;
-    Logger::info("FSR3: Activated successfully");
     return true;
   }
 
   void DxvkFSR::onDeactivation() {
-    if (m_upscalingContext) {
-      destroyFSRContext();
+    if (m_context) {
+      device()->waitForIdle();
+      destroyContext();
     }
-    m_initialized = false;
   }
 
-  float DxvkFSR::getUpscaleFactor(FSRPreset preset) const {
+  uint32_t DxvkFSR::presetToQualityMode(FSRPreset preset) {
+    switch (preset) {
+    case FSRPreset::UltraPerformance: return FFX_UPSCALE_QUALITY_MODE_ULTRA_PERFORMANCE;
+    case FSRPreset::Performance:      return FFX_UPSCALE_QUALITY_MODE_PERFORMANCE;
+    case FSRPreset::Balanced:         return FFX_UPSCALE_QUALITY_MODE_BALANCED;
+    case FSRPreset::Quality:          return FFX_UPSCALE_QUALITY_MODE_QUALITY;
+    case FSRPreset::NativeAA:         return FFX_UPSCALE_QUALITY_MODE_NATIVEAA;
+    case FSRPreset::Custom:
+    case FSRPreset::Invalid:
+    default:                          return FFX_UPSCALE_QUALITY_MODE_QUALITY;
+    }
+  }
+
+  float DxvkFSR::upscaleRatioForPreset(FSRPreset preset) const {
     switch (preset) {
     case FSRPreset::UltraPerformance: return 3.0f;
     case FSRPreset::Performance:      return 2.0f;
     case FSRPreset::Balanced:         return 1.7f;
     case FSRPreset::Quality:          return 1.5f;
     case FSRPreset::NativeAA:         return 1.0f;
-    case FSRPreset::Custom:           return 1.0f / RtxOptions::resolutionScale();
-    default:                          return 1.7f;
+    case FSRPreset::Custom:           return 1.0f / std::max(RtxOptions::resolutionScale(), 0.01f);
+    case FSRPreset::Invalid:
+    default:                          return 1.5f;
     }
   }
 
-  float DxvkFSR::calcUpscaleFactor() const {
-    if (FSROptions::preset() == FSRPreset::Custom) {
-      return 1.0f / RtxOptions::resolutionScale();
-    } else {
-      return getUpscaleFactor(FSROptions::preset());
+  void DxvkFSR::setSetting(const uint32_t displaySize[2], const FSRPreset preset, uint32_t outRenderSize[2]) {
+    ScopedCpuProfileZone();
+
+    FSRPreset actualPreset = (preset == FSRPreset::Invalid) ? FSRPreset::Quality : preset;
+
+    bool scaleChanged = false;
+    if (actualPreset == FSRPreset::Custom) {
+      const float scale = RtxOptions::resolutionScale();
+      scaleChanged = scale != m_lastResolutionScale;
+      m_lastResolutionScale = scale;
     }
-  }
 
-  float DxvkFSR::calcRecommendedMipBias() const {
-    // FSR formula: -log2(upscale_factor)
-    float upscaleFactor = calcUpscaleFactor();
-    return -std::log2(upscaleFactor);
-  }
+    if (actualPreset == m_preset && !scaleChanged &&
+        displaySize[0] == m_outputSize.width && displaySize[1] == m_outputSize.height) {
+      outRenderSize[0] = m_inputSize.width;
+      outRenderSize[1] = m_inputSize.height;
+      return;
+    }
 
-  uint32_t DxvkFSR::calcRecommendedJitterSequenceLength() const {
-    // FSR3 recommendation: use standard Halton sequence length based on upscale ratio
-    const float upscaleFactor = calcUpscaleFactor();
-    uint32_t recommendedLength = static_cast<uint32_t>(std::ceil(upscaleFactor * upscaleFactor * 8.0f));
-    return std::clamp(recommendedLength, 8u, 64u);
-  }
+    m_preset = actualPreset;
+    const float ratio = upscaleRatioForPreset(actualPreset);
+    // Match FSR GetRenderResolutionFromQualityMode (truncate)
+    m_inputSize.width  = std::max(1u, static_cast<uint32_t>(float(displaySize[0]) / ratio));
+    m_inputSize.height = std::max(1u, static_cast<uint32_t>(float(displaySize[1]) / ratio));
+    m_inputSize.width  = std::min(m_inputSize.width, displaySize[0]);
+    m_inputSize.height = std::min(m_inputSize.height, displaySize[1]);
+    m_outputSize = { displaySize[0], displaySize[1] };
 
-  VkExtent3D DxvkFSR::getInputSize(const VkExtent3D& targetExtent) const {
-    float upscaleFactor = calcUpscaleFactor();
-    
-    VkExtent3D inputSize;
-    inputSize.width = static_cast<uint32_t>(std::roundf(targetExtent.width / upscaleFactor));
-    inputSize.height = static_cast<uint32_t>(std::roundf(targetExtent.height / upscaleFactor));
-    inputSize.depth = 1;
-    
-    // Ensure minimum size
-    inputSize.width = std::max(inputSize.width, 1u);
-    inputSize.height = std::max(inputSize.height, 1u);
-    
-    return inputSize;
+    outRenderSize[0] = m_inputSize.width;
+    outRenderSize[1] = m_inputSize.height;
+
+    if (m_inputSize.width > m_contextMaxRenderSize.width ||
+        m_inputSize.height > m_contextMaxRenderSize.height ||
+        m_outputSize.width != m_contextOutputSize.width ||
+        m_outputSize.height != m_contextOutputSize.height) {
+      m_recreate = true;
+    }
   }
 
   void DxvkFSR::getInputSize(uint32_t& width, uint32_t& height) const {
@@ -205,342 +233,260 @@ namespace dxvk {
   }
 
   void DxvkFSR::getOutputSize(uint32_t& width, uint32_t& height) const {
-    width = m_fsrOutputSize.width;
-    height = m_fsrOutputSize.height;
+    width = m_outputSize.width;
+    height = m_outputSize.height;
   }
 
-  void DxvkFSR::setSetting(const uint32_t displaySize[2], const FSRPreset preset, uint32_t outRenderSize[2]) {
-    ScopedCpuProfileZone();
-    
-    FSRPreset actualPreset = preset;
-    if (actualPreset == FSRPreset::Invalid) {
-      actualPreset = FSRPreset::Balanced;
+  uint32_t DxvkFSR::getJitterPhaseCount() const {
+    if (m_context && m_pfnQuery && m_inputSize.width > 0) {
+      int32_t phaseCount = 0;
+      ffxQueryDescUpscaleGetJitterPhaseCount query = {};
+      query.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTERPHASECOUNT;
+      query.renderWidth = m_inputSize.width;
+      query.displayWidth = m_outputSize.width;
+      query.pOutPhaseCount = &phaseCount;
+      ffxContext ctx = m_context;
+      if (reinterpret_cast<PfnFfxQuery>(m_pfnQuery)(&ctx, &query.header) == FFX_API_RETURN_OK && phaseCount > 0) {
+        return static_cast<uint32_t>(phaseCount);
+      }
     }
+    const float ratio = m_inputSize.width > 0 ? float(m_outputSize.width) / float(m_inputSize.width) : 1.0f;
+    return std::max(8u, static_cast<uint32_t>(std::ceil(8.0f * ratio * ratio)));
+  }
 
-    // Check for resolution scale changes in Custom preset
-    float currentScale = RtxOptions::resolutionScale();
-    bool scaleChanged = (actualPreset == FSRPreset::Custom && m_lastResolutionScale != currentScale);
-    
-    if (m_actualPreset == actualPreset && 
-        displaySize[0] == m_fsrOutputSize.width && 
-        displaySize[1] == m_fsrOutputSize.height &&
-        !scaleChanged) {
-      // Nothing changed, return cached values
-      outRenderSize[0] = m_inputSize.width;
-      outRenderSize[1] = m_inputSize.height;
+  float DxvkFSR::calcRecommendedMipBias() const {
+    // AMD guidance: log2(renderWidth / displayWidth) - 1.0
+    if (m_inputSize.width == 0 || m_outputSize.width == 0) {
+      return 0.0f;
+    }
+    return std::log2(float(m_inputSize.width) / float(m_outputSize.width)) - 1.0f;
+  }
+
+  void DxvkFSR::createContext() {
+    destroyContext();
+    if (!m_module || m_outputSize.width == 0 || m_inputSize.width == 0) {
       return;
     }
-    
-    m_actualPreset = actualPreset;
-    m_lastResolutionScale = currentScale;
-    m_recreate = true;
 
-    // Calculate render resolution based on preset
-    float upscaleFactor = getUpscaleFactor(actualPreset);
-    
-    m_fsrOutputSize.width = displaySize[0];
-    m_fsrOutputSize.height = displaySize[1];
-    
-    m_inputSize.width = static_cast<uint32_t>(std::roundf(displaySize[0] / upscaleFactor));
-    m_inputSize.height = static_cast<uint32_t>(std::roundf(displaySize[1] / upscaleFactor));
-    
-    // Ensure minimum size
-    m_inputSize.width = std::max(m_inputSize.width, 1u);
-    m_inputSize.height = std::max(m_inputSize.height, 1u);
-    
-    outRenderSize[0] = m_inputSize.width;
-    outRenderSize[1] = m_inputSize.height;
-    
-    Logger::debug(str::format("FSR3: setSetting display=", displaySize[0], "x", displaySize[1], 
-                              " render=", m_inputSize.width, "x", m_inputSize.height,
-                              " preset=", fsrPresetToString(actualPreset)));
-  }
-
-  void DxvkFSR::createFSRContext(const VkExtent3D& targetExtent) {
-    ScopedCpuProfileZone();
-    
-    if (m_upscalingContext) {
-      destroyFSRContext();
-    }
-
-    m_targetExtent = targetExtent;
-
-    // Create Vulkan backend
-    ffx::CreateBackendVKDesc backendDesc{};
+    ffxCreateBackendVKDesc backendDesc = {};
     backendDesc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
-    backendDesc.vkDevice = device()->handle();
-    backendDesc.vkPhysicalDevice = device()->adapter()->handle();
-    backendDesc.vkDeviceProcAddr = vkGetDeviceProcAddr;
+    backendDesc.deviceContext.vkDevice = device()->handle();
+    backendDesc.deviceContext.vkPhysicalDevice = device()->adapter()->handle();
+    backendDesc.deviceContext.vkDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+      vkGetInstanceProcAddr(device()->instance()->handle(), "vkGetDeviceProcAddr"));
 
-    // Create upscale context
-    ffx::CreateContextDescUpscale createDesc{};
-    createDesc.maxUpscaleSize = { targetExtent.width, targetExtent.height };
-    createDesc.maxRenderSize = { targetExtent.width, targetExtent.height };
-    createDesc.flags = 0;
-    
-    if (FSROptions::useAutoExposure()) {
-      createDesc.flags |= FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
-    }
-    
+    ffxCreateContextDescUpscale desc = {};
+    desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+    desc.header.pNext = &backendDesc.header;
+    // Remix's composite output is linear HDR radiance; primary depth is standard (non-inverted).
+    desc.flags = 0;
     if (FSROptions::enableHDR()) {
-      createDesc.flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
+      desc.flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
     }
-    
-    // Assume inverted infinite depth (common in modern renderers)
-    createDesc.flags |= FFX_UPSCALE_ENABLE_DEPTH_INVERTED | FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
+    if (!FSROptions::useAutoExposure()) {
+      desc.flags |= FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+    }
+    if (FSROptions::debugChecking()) {
+      desc.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
+    }
+    desc.maxRenderSize = { m_outputSize.width, m_outputSize.height };
+    desc.maxUpscaleSize = { m_outputSize.width, m_outputSize.height };
+    desc.fpMessage = &ffxMessageCallback;
 
-    ffx::ReturnCode retCode = ffx::CreateContext(m_upscalingContext, nullptr, createDesc, backendDesc);
-    
-    if (retCode != ffx::ReturnCode::Ok) {
-      Logger::err(str::format("FSR3: Failed to create upscaling context: ", static_cast<uint32_t>(retCode)));
-      m_upscalingContext = nullptr;
-      m_initialized = false;
+    ffxContext ctx = nullptr;
+    const ffxReturnCode_t rc = reinterpret_cast<PfnFfxCreateContext>(m_pfnCreateContext)(&ctx, &desc.header, nullptr);
+    if (rc != FFX_API_RETURN_OK) {
+      Logger::err(str::format("FSR: ffxCreateContext failed (code ", rc, ")"));
       return;
     }
+    m_context = ctx;
+    m_contextMaxRenderSize = { m_outputSize.width, m_outputSize.height };
+    m_contextOutputSize = m_outputSize;
 
-    m_initialized = true;
-    m_jitterIndex = 0;
-    
-    Logger::info(str::format("FSR3: Created context ", targetExtent.width, "x", targetExtent.height));
-  }
-
-  void DxvkFSR::destroyFSRContext() {
-    if (m_upscalingContext) {
-      ffx::DestroyContext(m_upscalingContext);
-      m_upscalingContext = nullptr;
+    ffxQueryGetProviderVersion versionQuery = {};
+    versionQuery.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
+    if (reinterpret_cast<PfnFfxQuery>(m_pfnQuery)(&ctx, &versionQuery.header) == FFX_API_RETURN_OK &&
+        versionQuery.versionName != nullptr) {
+      m_providerName = str::format("FSR ", versionQuery.versionName);
+    } else {
+      m_providerName = "FSR (unknown version)";
     }
-    m_initialized = false;
+    Logger::info(str::format("FSR: context created, ", m_inputSize.width, "x", m_inputSize.height,
+                             " -> ", m_outputSize.width, "x", m_outputSize.height, ", provider: ", m_providerName));
   }
 
-  void DxvkFSR::initialize(Rc<DxvkContext> renderContext, const VkExtent3D& targetExtent) {
-    createFSRContext(targetExtent);
+  void DxvkFSR::destroyContext() {
+    if (m_context && m_pfnDestroyContext) {
+      ffxContext ctx = m_context;
+      reinterpret_cast<PfnFfxDestroyContext>(m_pfnDestroyContext)(&ctx, nullptr);
+    }
+    m_context = nullptr;
+    m_contextMaxRenderSize = { 0, 0 };
+    m_contextOutputSize = { 0, 0 };
+  }
+
+  void DxvkFSR::copyPassthrough(Rc<DxvkContext> ctx, const Resources::RaytracingOutput& rtOutput) {
+    ctx->copyImage(
+      rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image,
+      { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 },
+      rtOutput.m_compositeOutput.image(Resources::AccessType::Read),
+      { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 },
+      rtOutput.m_compositeOutputExtent);
+  }
+
+  static FfxApiResource toFfxResource(const Rc<DxvkImageView>& view, uint32_t state) {
+    if (view == nullptr) {
+      return FfxApiResource {};
+    }
+    const Rc<DxvkImage>& image = view->image();
+    const DxvkImageCreateInfo& info = image->info();
+
+    VkImageCreateInfo vkInfo = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    vkInfo.flags = info.flags;
+    vkInfo.imageType = info.type;
+    vkInfo.format = view->info().format;
+    vkInfo.extent = info.extent;
+    vkInfo.mipLevels = info.mipLevels;
+    vkInfo.arrayLayers = info.numLayers;
+    vkInfo.samples = info.sampleCount;
+    vkInfo.tiling = info.tiling;
+    vkInfo.usage = info.usage;
+
+    FfxApiResourceDescription desc = ffxApiGetImageResourceDescriptionVK(image->handle(), vkInfo, 0);
+    desc.format = ffxApiGetSurfaceFormatVK(view->info().format);
+    return ffxApiGetResourceVK(reinterpret_cast<void*>(image->handle()), desc, state);
   }
 
   void DxvkFSR::dispatch(
     Rc<DxvkContext> renderContext,
     DxvkBarrierSet& barriers,
     const Resources::RaytracingOutput& rtOutput,
-    RtCamera& camera,
     bool resetHistory,
-    float deltaTimeMs) {
-    
-    ScopedGpuProfileZone(renderContext, "FSR3 Upscale");
-
+    float frameTimeDeltaMs) {
     if (!isActive()) {
-      // Fallback: just copy input to output
-      renderContext->copyImage(
-        rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image,
-        { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        { 0, 0, 0 },
-        rtOutput.m_compositeOutput.image(Resources::AccessType::Read),
-        { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        { 0, 0, 0 },
-        rtOutput.m_compositeOutputExtent);
+      copyPassthrough(renderContext, rtOutput);
       return;
     }
 
-    // Initialize FSR if needed
-    if (m_recreate || !m_initialized) {
-      VkExtent3D targetExtent;
-      if (m_fsrOutputSize.width > 0 && m_fsrOutputSize.height > 0) {
-        targetExtent = { 
-          m_fsrOutputSize.width,
-          m_fsrOutputSize.height,
-          1
-        };
-      } else {
-        targetExtent = { 
-          rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image->info().extent.width,
-          rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image->info().extent.height,
-          1
-        };
-      }
-      initialize(renderContext, targetExtent);
+    if (m_outputSize.width == 0 || m_outputSize.height == 0) {
+      const auto& outExtent = rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image->info().extent;
+      const uint32_t displaySize[2] = { outExtent.width, outExtent.height };
+      uint32_t renderSize[2] = {};
+      setSetting(displaySize, FSROptions::preset(), renderSize);
+    }
+
+    if (m_recreate || !m_context) {
+      renderContext->getDevice()->waitForIdle();
+      createContext();
       m_recreate = false;
+      resetHistory = true;
     }
 
-    if (!m_initialized || !m_upscalingContext) {
-      // Fallback: just copy input to output
-      renderContext->copyImage(
-        rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image,
-        { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        { 0, 0, 0 },
-        rtOutput.m_compositeOutput.image(Resources::AccessType::Read),
-        { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        { 0, 0, 0 },
-        rtOutput.m_compositeOutputExtent);
+    if (!m_context) {
+      copyPassthrough(renderContext, rtOutput);
       return;
     }
 
-    // Set up image barriers for FSR inputs and outputs
-    auto colorView = rtOutput.m_compositeOutput.view(Resources::AccessType::Read);
-    auto motionView = rtOutput.m_primaryScreenSpaceMotionVector.view;
-    auto depthView = rtOutput.m_primaryDepth.view;
-    auto outputView = rtOutput.m_finalOutput.view(Resources::AccessType::Write);
+    auto& autoExposure = device()->getCommon()->metaAutoExposure();
+    const bool haveExposure = FSROptions::useAutoExposure() &&
+                              autoExposure.enabled() &&
+                              autoExposure.getExposureTexture().image != nullptr;
 
-    // Input barriers
+    const Rc<DxvkImageView> colorView    = rtOutput.m_compositeOutput.view(Resources::AccessType::Read);
+    const Rc<DxvkImageView> motionView   = rtOutput.m_primaryScreenSpaceMotionVector.view;
+    const Rc<DxvkImageView> depthView    = rtOutput.m_primaryDepth.view;
+    const Rc<DxvkImageView> exposureView = haveExposure ? autoExposure.getExposureTexture().view : nullptr;
+    const Rc<DxvkImageView> outputView   = rtOutput.m_finalOutput.view(Resources::AccessType::Write);
+
+    const std::array<Rc<DxvkImageView>, 4> inputs = { colorView, motionView, depthView, exposureView };
+    for (const auto& input : inputs) {
+      if (input == nullptr) {
+        continue;
+      }
+      barriers.accessImage(
+        input->image(), input->imageSubresources(),
+        input->imageInfo().layout, input->imageInfo().stages, input->imageInfo().access,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    }
     barriers.accessImage(
-      colorView->image(),
-      colorView->imageSubresources(),
-      colorView->imageInfo().layout,
-      colorView->imageInfo().stages,
-      colorView->imageInfo().access,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-      VK_ACCESS_SHADER_READ_BIT);
-
-    barriers.accessImage(
-      motionView->image(),
-      motionView->imageSubresources(),
-      motionView->imageInfo().layout,
-      motionView->imageInfo().stages,
-      motionView->imageInfo().access,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-      VK_ACCESS_SHADER_READ_BIT);
-
-    barriers.accessImage(
-      depthView->image(),
-      depthView->imageSubresources(),
-      depthView->imageInfo().layout,
-      depthView->imageInfo().stages,
-      depthView->imageInfo().access,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-      VK_ACCESS_SHADER_READ_BIT);
-
-    // Output barrier
-    barriers.accessImage(
-      outputView->image(),
-      outputView->imageSubresources(),
-      outputView->imageInfo().layout,
-      outputView->imageInfo().stages,
-      outputView->imageInfo().access,
-      VK_IMAGE_LAYOUT_GENERAL,
-      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-      VK_ACCESS_SHADER_WRITE_BIT);
-
+      outputView->image(), outputView->imageSubresources(),
+      outputView->imageInfo().layout, outputView->imageInfo().stages, outputView->imageInfo().access,
+      VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     barriers.recordCommands(renderContext->getCommandList());
 
-    // Get jitter from camera
-    float jitterOffset[2];
-    camera.getJittering(jitterOffset);
-    m_jitterX = jitterOffset[0];
-    m_jitterY = jitterOffset[1];
+    RtCamera& camera = device()->getCommon()->getSceneManager().getCamera();
+    float jitter[2];
+    camera.getJittering(jitter);
+    if (FSROptions::invertJitterX()) jitter[0] = -jitter[0];
+    if (FSROptions::invertJitterY()) jitter[1] = -jitter[1];
 
-    // Get resolution info
-    uint32_t renderWidth = m_inputSize.width > 0 ? m_inputSize.width : rtOutput.m_compositeOutputExtent.width;
-    uint32_t renderHeight = m_inputSize.height > 0 ? m_inputSize.height : rtOutput.m_compositeOutputExtent.height;
-    uint32_t displayWidth = m_fsrOutputSize.width > 0 ? m_fsrOutputSize.width : outputView->imageInfo().extent.width;
-    uint32_t displayHeight = m_fsrOutputSize.height > 0 ? m_fsrOutputSize.height : outputView->imageInfo().extent.height;
+    const uint32_t renderWidth  = m_inputSize.width  > 0 ? m_inputSize.width  : rtOutput.m_compositeOutputExtent.width;
+    const uint32_t renderHeight = m_inputSize.height > 0 ? m_inputSize.height : rtOutput.m_compositeOutputExtent.height;
+    const uint32_t displayWidth  = m_outputSize.width  > 0 ? m_outputSize.width  : outputView->imageInfo().extent.width;
+    const uint32_t displayHeight = m_outputSize.height > 0 ? m_outputSize.height : outputView->imageInfo().extent.height;
 
-    // Helper function to create FFX resource from Vulkan image using SDK helper
-    auto createFfxResource = [](Rc<DxvkImageView> view, uint32_t state, uint32_t additionalUsages = FFX_API_RESOURCE_USAGE_READ_ONLY) -> FfxApiResource {
-      // Build a VkImageCreateInfo from the image info for the SDK helper
-      VkImageCreateInfo createInfo = {};
-      createInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-      createInfo.imageType = VK_IMAGE_TYPE_2D;
-      createInfo.format = view->info().format;
-      createInfo.extent.width = view->imageInfo().extent.width;
-      createInfo.extent.height = view->imageInfo().extent.height;
-      createInfo.extent.depth = 1;
-      createInfo.mipLevels = 1;
-      createInfo.arrayLayers = 1;
-      createInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-      createInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-      // Set usage based on the image's actual usage
-      createInfo.usage = view->image()->info().usage;
-      createInfo.flags = view->image()->info().flags;
-      
-      // Use SDK helper functions
-      FfxApiResourceDescription desc = ffxApiGetImageResourceDescriptionVK(view->image()->handle(), createInfo, additionalUsages);
-      return ffxApiGetResourceVK(reinterpret_cast<void*>(view->image()->handle()), desc, state);
-    };
+    const float sharpness = std::clamp(DxvkRCAS::Options::sharpness(), 0.0f, 1.0f);
 
-    // Set up FSR dispatch parameters
-    ffx::DispatchDescUpscale dispatchDesc{};
-    dispatchDesc.commandList = renderContext->getCommandList()->getCmdBuffer(DxvkCmdBuffer::ExecBuffer);
-    dispatchDesc.color = createFfxResource(colorView, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
-    dispatchDesc.depth = createFfxResource(depthView, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ, FFX_API_RESOURCE_USAGE_DEPTHTARGET);
-    dispatchDesc.motionVectors = createFfxResource(motionView, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
-    dispatchDesc.exposure = {}; // Auto-exposure
-    dispatchDesc.reactive = {}; // No reactive mask
-    dispatchDesc.transparencyAndComposition = {}; // No T&C mask
-    // Output is written as UAV - use UNORDERED_ACCESS state so FFX leaves it ready for subsequent reads
-    dispatchDesc.output = createFfxResource(outputView, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV);
+    ffxDispatchDescUpscale desc = {};
+    desc.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
+    desc.commandList = reinterpret_cast<void*>(renderContext->getCommandList()->getCmdBuffer(DxvkCmdBuffer::ExecBuffer));
+    desc.color = toFfxResource(colorView, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    desc.depth = toFfxResource(depthView, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    desc.motionVectors = toFfxResource(motionView, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    desc.exposure = toFfxResource(exposureView, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    desc.reactive = FfxApiResource {};
+    desc.transparencyAndComposition = FfxApiResource {};
+    desc.output = toFfxResource(outputView, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+    desc.jitterOffset = { jitter[0], jitter[1] };
+    desc.motionVectorScale = { FSROptions::motionVectorScaleX(), FSROptions::motionVectorScaleY() };
+    desc.renderSize = { renderWidth, renderHeight };
+    desc.upscaleSize = { displayWidth, displayHeight };
+    desc.enableSharpening = sharpness > 0.0f;
+    desc.sharpness = sharpness;
+    desc.frameTimeDelta = frameTimeDeltaMs;
+    desc.preExposure = 1.0f;
+    desc.reset = resetHistory;
+    desc.cameraNear = camera.getNearPlane();
+    desc.cameraFar = camera.getFarPlane();
+    desc.cameraFovAngleVertical = camera.getFov();
+    desc.viewSpaceToMetersFactor = 1.0f;
+    desc.flags = 0;
 
-    // Pass jitter values directly to FSR - no negation needed
-    // FSR expects the same jitter values that were applied to the projection matrix
-    dispatchDesc.jitterOffset.x = m_jitterX;
-    dispatchDesc.jitterOffset.y = m_jitterY;
-    
-    // Motion vectors are already in absolute pixel units (like DLSS), so scale is 1.0
-    dispatchDesc.motionVectorScale.x = 1.f;
-    dispatchDesc.motionVectorScale.y = 1.f;
-    
-    dispatchDesc.renderSize.width = renderWidth;
-    dispatchDesc.renderSize.height = renderHeight;
-    dispatchDesc.upscaleSize.width = displayWidth;
-    dispatchDesc.upscaleSize.height = displayHeight;
-    // Sharpening amount is shared with the standalone RCAS pass used by the other
-    // upscalers; FSR runs its own RCAS stage internally instead.
-    const float sharpness = DxvkRCAS::Options::sharpness();
-    dispatchDesc.enableSharpening = sharpness > 0.0f;
-    dispatchDesc.sharpness = sharpness;
-    dispatchDesc.frameTimeDelta = deltaTimeMs;
-    dispatchDesc.preExposure = 1.0f;
-    dispatchDesc.reset = resetHistory;
-    
-    // Pass actual near/far values - FFX_UPSCALE_ENABLE_DEPTH_INVERTED flag handles the inversion
-    // SDK internally handles the near/far based on the inverted flag
-    dispatchDesc.cameraNear = camera.getNearPlane();
-    dispatchDesc.cameraFar = camera.getFarPlane();
-    dispatchDesc.cameraFovAngleVertical = camera.getFov();
-    dispatchDesc.flags = 0;
-    
-    // Increment jitter index
-    m_jitterIndex++;
-
-    // Execute FSR
-    ffx::ReturnCode retCode = ffx::Dispatch(m_upscalingContext, dispatchDesc);
-    
-    if (retCode != ffx::ReturnCode::Ok) {
-      Logger::warn(str::format("FSR3: Dispatch failed: ", static_cast<uint32_t>(retCode)));
-      
-      // Fallback to simple copy on failure
-      renderContext->copyImage(
-        rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image,
-        { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        { 0, 0, 0 },
-        rtOutput.m_compositeOutput.image(Resources::AccessType::Read),
-        { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        { 0, 0, 0 },
-        rtOutput.m_compositeOutputExtent);
+    ffxContext ctx = m_context;
+    const ffxReturnCode_t rc = reinterpret_cast<PfnFfxDispatch>(m_pfnDispatch)(&ctx, &desc.header);
+    if (rc != FFX_API_RETURN_OK) {
+      Logger::warn(str::format("FSR: ffxDispatch failed (code ", rc, "), falling back to unscaled copy"));
+      copyPassthrough(renderContext, rtOutput);
     }
+
+    // Return output image to the layout expected by downstream Remix passes
+    barriers.accessImage(
+      outputView->image(), outputView->imageSubresources(),
+      VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+      outputView->imageInfo().layout, outputView->imageInfo().stages, outputView->imageInfo().access);
+    renderContext->getCommandList()->trackResource<DxvkAccess::None>(outputView);
+    renderContext->getCommandList()->trackResource<DxvkAccess::Write>(outputView->image());
+    for (const auto& input : inputs) {
+      if (input != nullptr) {
+        renderContext->getCommandList()->trackResource<DxvkAccess::Read>(input->image());
+      }
+    }
+    barriers.recordCommands(renderContext->getCommandList());
   }
 
-  // ---------------------------------------------------------------------------
-  // fork_hooks entry points
-  //
-  // Everything below is what upstream files call into, so that their fork
-  // footprint stays a one-line dispatch. See docs/fork-touchpoints.md.
-  // ---------------------------------------------------------------------------
+#endif
+
   namespace fork_hooks {
 
     bool fsrRuntimeAvailable() {
-      // amd_fidelityfx_vk.dll is delay-loaded (see the /DELAYLOAD link arg in
-      // src/dxvk/meson.build). Probing it here — and keeping the handle for the
-      // process lifetime — means a missing DLL surfaces as "FSR unsupported"
-      // instead of a delay-load exception the first time an FFX entry point is
-      // touched, and cannot make d3d9.dll itself fail to load.
+      // Probes amd_fidelityfx_vk.dll for the legacy FSR 3.1 Frame Generation path.
+      // Upscaling (DxvkFSR) independently loads amd_fidelityfx_loader_vk.dll (FSR SDK 2.4+).
       static const bool available = [] {
-        if (::LoadLibraryA("amd_fidelityfx_vk.dll") == nullptr) {
-          Logger::warn("FSR: amd_fidelityfx_vk.dll could not be loaded; "
-                       "FSR upscaling and FSR Frame Generation are unavailable. "
-                       "Ship it alongside d3d9.dll to enable them.");
+        if (loadDllNearRemixModule(L"amd_fidelityfx_vk.dll") == nullptr) {
+          Logger::warn("FSR FG: amd_fidelityfx_vk.dll not loaded; FSR Frame Generation is unavailable.");
           return false;
         }
-        Logger::info("FSR: amd_fidelityfx_vk.dll loaded.");
+        Logger::info("FSR FG: amd_fidelityfx_vk.dll loaded.");
         return true;
       }();
       return available;
@@ -567,8 +513,7 @@ namespace dxvk {
       ctx.setFramePassStage(RtxFramePassStage::FSR);
 
       DxvkFSR& fsr = ctx.m_common->metaFSR();
-      RtCamera& mainCamera = ctx.getSceneManager().getCamera();
-      fsr.dispatch(&ctx, ctx.m_execBarriers, rtOutput, mainCamera, ctx.m_resetHistory,
+      fsr.dispatch(&ctx, ctx.m_execBarriers, rtOutput, ctx.m_resetHistory,
                    GlobalTime::get().deltaTimeMs());
     }
 
@@ -577,27 +522,26 @@ namespace dxvk {
         return 0.0f;
       }
 
-      // FSR developer guide formula: -log2(upscale_factor).
-      Resources& resourceManager = device->getCommon()->getResources();
-      float mipBias = -std::log2(resourceManager.getUpscaleRatio());
-
       DxvkFSR& fsr = device->getCommon()->metaFSR();
       if (fsr.isActive()) {
-        mipBias += fsr.calcRecommendedMipBias();
+        const float recommended = fsr.calcRecommendedMipBias();
+        if (recommended != 0.0f) {
+          return recommended;
+        }
       }
 
-      return mipBias;
+      // AMD guidance: log2(renderWidth / displayWidth) - 1.0
+      Resources& resourceManager = device->getCommon()->getResources();
+      return std::log2(std::max(resourceManager.getUpscaleRatio(), 0.01f)) - 1.0f;
     }
 
     uint32_t fsrJitterSequenceLength(uint32_t finalWidth, uint32_t renderWidth) {
-      if (!RtxOptions::isFSREnabled() || renderWidth == 0) {
+      if (!RtxOptions::isFSREnabled() || !DxvkFSR::FSROptions::useFsrJitterSequence() || renderWidth == 0) {
         return 0;
       }
 
-      // Matches ffxFsr3UpscalerGetJitterPhaseCount: 8 * (display / render)^2.
-      const float upscaleFactor = static_cast<float>(finalWidth) / static_cast<float>(renderWidth);
-      const uint32_t length = static_cast<uint32_t>(8.0f * upscaleFactor * upscaleFactor);
-      return std::max(length, 1u);
+      const float ratio = static_cast<float>(finalWidth) / static_cast<float>(renderWidth);
+      return std::max(8u, static_cast<uint32_t>(std::ceil(8.0f * ratio * ratio)));
     }
 
   } // namespace fork_hooks

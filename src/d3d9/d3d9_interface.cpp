@@ -378,7 +378,7 @@ namespace dxvk {
     try {
       auto dxvkDevice = dxvkAdapter->createDevice(m_instance, D3D9DeviceEx::GetDeviceFeatures(dxvkAdapter));
 
-      auto* device = new D3D9DeviceEx(
+      Com<D3D9DeviceEx> device = new D3D9DeviceEx(
         this,
         adapter,
         DeviceType,
@@ -396,7 +396,7 @@ namespace dxvk {
       if (FAILED(hr))
         return hr;
 
-      *ppReturnedDeviceInterface = ref(device);
+      *ppReturnedDeviceInterface = device.ref();
     }
 // NV-DXVK start: provide error code on exception
     catch (const DxvkErrorWithId& e) {

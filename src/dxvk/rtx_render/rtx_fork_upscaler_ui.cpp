@@ -58,6 +58,7 @@ namespace dxvk {
           { FSRPreset::Balanced,         "Balanced" },
           { FSRPreset::Quality,          "Quality" },
           { FSRPreset::NativeAA,         "Native Anti-Aliasing" },
+          { FSRPreset::Custom,           "Custom" },
       } }
     };
 
@@ -205,10 +206,12 @@ namespace dxvk {
         RemixGui::SliderFloat("Resolution Scale", &RtxOptions::resolutionScaleObject(), 0.1f, 1.0f, "%.2f");
       }
 
+      auto& fsr = ctx->getCommonObjects()->metaFSR();
       uint32_t inputWidth = 0;
       uint32_t inputHeight = 0;
-      ctx->getCommonObjects()->metaFSR().getInputSize(inputWidth, inputHeight);
+      fsr.getInputSize(inputWidth, inputHeight);
       ImGui::TextWrapped(str::format("Render Resolution: ", inputWidth, "x", inputHeight).c_str());
+      ImGui::TextWrapped(str::format("Active upscaler: ", fsr.getProviderName()).c_str());
     }
 
     void showSharedSharpnessSlider() {

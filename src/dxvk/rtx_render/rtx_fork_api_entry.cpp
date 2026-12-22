@@ -80,8 +80,11 @@ extern "C" {
 
 #include <algorithm>                      // std::clamp
 #include <atomic>
+#include <cmath>                          // std::exp2, std::isfinite
 #include <cstdint>
-#include <cstring>                        // memcpy
+#include <cstdlib>                        // std::strtof
+#include <cstring>                        // memcpy, strcmp, strncmp
+#include <mutex>                          // std::lock_guard, std::mutex
 #include <optional>
 #include <string>
 
@@ -874,6 +877,109 @@ namespace fork_hooks {
       static_cast<uint32_t>(device->getCommon()->getTextureManager().getTextureTable().size());
 
     return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  // ---------------------------------------------------------------------------
+  // translateLegacyConfigVariable
+  //
+  // Compatibility shim for API hosts (such as zw3.dll) that still send legacy
+  // EV-clamped auto-exposure keys (rtx.autoExposure.evMinValue / evMaxValue),
+  // which were replaced in Remix Plus by Stockman-Sharpe Perceptual
+  // Eye Adaptation (rtx.autoExposure.minExposure / maxExposure).
+  //
+  // Those hosts also force rtx.autoExposure.maxExposure = 1e+06 expecting the
+  // deleted EV keys to clamp it. When legacy EV bounds have been supplied in
+  // this session, any API write to maxExposure >= 1e5 is clamped to the EV-
+  // derived bound instead of leaving auto-exposure effectively unbounded.
+  // ---------------------------------------------------------------------------
+  bool translateLegacyConfigVariable(
+      const char*         key,
+      const char*         value,
+      remixapi_ErrorCode& outResult) {
+    if (!key || !value) {
+      return false;
+    }
+
+    static bool  s_legacyEvActive = false;
+    static float s_legacyEvMin    = -2.0f;
+    static float s_legacyEvMax    = 4.0f;
+
+    auto stripLayer = [](const char* raw, const RtxOptionLayer*& outLayer) -> const char* {
+      outLayer = RtxOptionLayer::getDerivedLayer();
+      if (std::strncmp(raw, "user ", 5) == 0) {
+        outLayer = RtxOptionLayer::getUserLayer();
+        return raw + 5;
+      }
+      if (std::strncmp(raw, "derived ", 8) == 0) {
+        return raw + 8;
+      }
+      return raw;
+    };
+
+    auto parseFiniteFloat = [](const char* s, float& outVal) -> bool {
+      char* end = nullptr;
+      const float v = std::strtof(s, &end);
+      if (end == s || !std::isfinite(v)) {
+        return false;
+      }
+      outVal = v;
+      return true;
+    };
+
+    auto applyOptionFloat = [](const char* name, float val, const RtxOptionLayer* layer) -> bool {
+      RtxOptionImpl* opt = RtxOptionImpl::getOptionByFullName(std::string{ name });
+      if (!opt) {
+        return false;
+      }
+      Config cfg;
+      cfg.setOptionMove(std::string{ name }, std::to_string(val));
+      std::lock_guard<std::mutex> optionLock(RtxOptionImpl::getUpdateMutex());
+      opt->readOption(cfg, layer);
+      return true;
+    };
+
+    const bool isEvMin = (std::strcmp(key, "rtx.autoExposure.evMinValue") == 0);
+    const bool isEvMax = (std::strcmp(key, "rtx.autoExposure.evMaxValue") == 0);
+    if (isEvMin || isEvMax) {
+      const RtxOptionLayer* layer = nullptr;
+      const char* numStr = stripLayer(value, layer);
+      float ev = 0.0f;
+      if (!parseFiniteFloat(numStr, ev)) {
+        outResult = REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+        return true;
+      }
+      s_legacyEvActive = true;
+      if (isEvMin) {
+        s_legacyEvMin = ev;
+      } else {
+        s_legacyEvMax = ev;
+      }
+      const float lo = std::min(s_legacyEvMin, s_legacyEvMax);
+      const float hi = std::max(s_legacyEvMin, s_legacyEvMax);
+      const float minExp = std::clamp(std::exp2(-hi), 0.01f, 64.0f);
+      const float maxExp = std::clamp(std::exp2(-lo), minExp, 64.0f);
+      const bool okMin = applyOptionFloat("rtx.autoExposure.minExposure", minExp, layer);
+      const bool okMax = applyOptionFloat("rtx.autoExposure.maxExposure", maxExp, layer);
+      outResult = (okMin && okMax) ? REMIXAPI_ERROR_CODE_SUCCESS : REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+      return true;
+    }
+
+    if (s_legacyEvActive && std::strcmp(key, "rtx.autoExposure.maxExposure") == 0) {
+      const RtxOptionLayer* layer = nullptr;
+      const char* numStr = stripLayer(value, layer);
+      float requested = 0.0f;
+      if (parseFiniteFloat(numStr, requested) && requested >= 1e5f) {
+        const float lo = std::min(s_legacyEvMin, s_legacyEvMax);
+        const float hi = std::max(s_legacyEvMin, s_legacyEvMax);
+        const float minExp = std::clamp(std::exp2(-hi), 0.01f, 64.0f);
+        const float maxExp = std::clamp(std::exp2(-lo), minExp, 64.0f);
+        const bool okMax = applyOptionFloat("rtx.autoExposure.maxExposure", maxExp, layer);
+        outResult = okMax ? REMIXAPI_ERROR_CODE_SUCCESS : REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+        return true;
+      }
+    }
+
+    return false;
   }
 
 } // namespace fork_hooks

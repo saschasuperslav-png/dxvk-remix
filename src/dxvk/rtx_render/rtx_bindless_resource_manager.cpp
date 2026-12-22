@@ -70,13 +70,14 @@ namespace dxvk {
     const uint32_t numDescriptors = uint32_t(std::max(size_t(1), engineObjects.size()));
     assert(numDescriptors <= kMaxBindlessResources);
     const size_t previousCount = table.bindlessDescSet != VK_NULL_HANDLE ? descriptorInfos.size() : 0;
-    descriptorInfos.resize(numDescriptors);
-    table.descriptorResources.resize(numDescriptors);
+    const uint32_t scanCount = uint32_t(std::max(size_t(numDescriptors), previousCount));
+    descriptorInfos.resize(scanCount);
+    table.descriptorResources.resize(scanCount);
 
     std::array<VkWriteDescriptorSet, 32> writes {};
     uint32_t writeCount = 0;
     bool fullWrite = false;
-    for (uint32_t idx = 0; idx < numDescriptors; ++idx) {
+    for (uint32_t idx = 0; idx < scanCount; ++idx) {
       T descriptor = dummyDescriptor;
       DxvkResource* resource = nullptr;
       if (idx < engineObjects.size()) {
@@ -137,7 +138,7 @@ namespace dxvk {
     if (fullWrite) {
       writeCount = 1;
       writes[0].dstArrayElement = 0;
-      writes[0].descriptorCount = numDescriptors;
+      writes[0].descriptorCount = scanCount;
     }
     for (uint32_t idx = 0; idx < writeCount; ++idx) {
       if constexpr (std::is_same_v<T, VkDescriptorImageInfo>) {
@@ -149,6 +150,10 @@ namespace dxvk {
     if (writeCount != 0 && !table.updateDescriptors(writeCount, writes.data())) {
       descriptorInfos.clear();
       table.descriptorResources.clear();
+    } else {
+      // Shrink only after any stale tail slots [numDescriptors..previousCount) were overwritten with dummy descriptors.
+      descriptorInfos.resize(numDescriptors);
+      table.descriptorResources.resize(numDescriptors);
     }
   }
 
@@ -182,7 +187,15 @@ namespace dxvk {
   void BindlessResourceManager::BindlessTable::createLayout(const VkDescriptorType type) {
     assert(bindlessDescSet == nullptr); // can't update the layout if we already allocated a descriptor
 
-    static const VkDescriptorBindingFlags flags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+    const auto& v12 = m_pManager->m_device->features().vulkan12Features;
+    const bool useUpdateAfterBind =
+      (type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE && v12.descriptorBindingSampledImageUpdateAfterBind) ||
+      (type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && v12.descriptorBindingStorageBufferUpdateAfterBind);
+
+    VkDescriptorBindingFlags flags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+    if (useUpdateAfterBind) {
+      flags |= VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
+    }
 
     VkDescriptorSetLayoutBinding binding;
     binding.descriptorType = type;
@@ -200,7 +213,7 @@ namespace dxvk {
     VkDescriptorSetLayoutCreateInfo layoutInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     layoutInfo.bindingCount = 1;
     layoutInfo.pBindings = &binding;
-    layoutInfo.flags = 0;
+    layoutInfo.flags = useUpdateAfterBind ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT : 0;
 
     VkDescriptorSetLayoutBindingFlagsCreateInfo extendedInfo { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, nullptr };
     extendedInfo.bindingCount = 1;
@@ -236,10 +249,15 @@ namespace dxvk {
         { VK_DESCRIPTOR_TYPE_SAMPLER,                kMaxBindlessResources * kMaxFramesInFlight }
     } };
 
+    const auto& v12 = m_device->features().vulkan12Features;
+    const bool poolUpdateAfterBind =
+      v12.descriptorBindingSampledImageUpdateAfterBind ||
+      v12.descriptorBindingStorageBufferUpdateAfterBind;
+
     VkDescriptorPoolCreateInfo info;
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     info.pNext = nullptr;
-    info.flags = 0;
+    info.flags = poolUpdateAfterBind ? VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT : 0;
     info.maxSets = pools.size() * kMaxFramesInFlight;
     info.poolSizeCount = pools.size();
     info.pPoolSizes = pools.data();

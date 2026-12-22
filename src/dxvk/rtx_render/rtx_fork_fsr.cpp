@@ -275,16 +275,24 @@ namespace dxvk {
     backendDesc.deviceContext.vkDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
       vkGetInstanceProcAddr(device()->instance()->handle(), "vkGetDeviceProcAddr"));
 
+    ffxCreateContextDescUpscaleVersion versionDesc = {};
+    versionDesc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
+    versionDesc.header.pNext = &backendDesc.header;
+    versionDesc.version = FFX_UPSCALER_VERSION;
+
     ffxCreateContextDescUpscale desc = {};
     desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-    desc.header.pNext = &backendDesc.header;
+    desc.header.pNext = &versionDesc.header;
     // Remix's composite output is linear HDR radiance; primary depth is standard (non-inverted).
     desc.flags = 0;
     if (FSROptions::enableHDR()) {
       desc.flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
     }
-    if (!FSROptions::useAutoExposure()) {
+    if (m_contextAutoExposure) {
       desc.flags |= FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+    }
+    if (m_contextInfiniteDepth) {
+      desc.flags |= FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
     }
     if (FSROptions::debugChecking()) {
       desc.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
@@ -326,12 +334,33 @@ namespace dxvk {
   }
 
   void DxvkFSR::copyPassthrough(Rc<DxvkContext> ctx, const Resources::RaytracingOutput& rtOutput) {
-    ctx->copyImage(
-      rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image,
-      { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 },
-      rtOutput.m_compositeOutput.image(Resources::AccessType::Read),
-      { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 },
-      rtOutput.m_compositeOutputExtent);
+    const Rc<DxvkImage> dstImage = rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image;
+    const Rc<DxvkImage> srcImage = rtOutput.m_compositeOutput.image(Resources::AccessType::Read);
+    const VkExtent3D srcExtent = rtOutput.m_compositeOutputExtent;
+    const VkExtent3D dstExtent = dstImage->info().extent;
+
+    if (srcExtent.width == dstExtent.width && srcExtent.height == dstExtent.height) {
+      ctx->copyImage(
+        dstImage,
+        { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 },
+        srcImage,
+        { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 },
+        srcExtent);
+    } else {
+      VkImageBlit region = {};
+      region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+      region.srcOffsets[0] = { 0, 0, 0 };
+      region.srcOffsets[1] = { static_cast<int32_t>(srcExtent.width), static_cast<int32_t>(srcExtent.height), 1 };
+      region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+      region.dstOffsets[0] = { 0, 0, 0 };
+      region.dstOffsets[1] = { static_cast<int32_t>(dstExtent.width), static_cast<int32_t>(dstExtent.height), 1 };
+
+      const VkComponentMapping identity = {
+        VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+        VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY
+      };
+      ctx->blitImage(dstImage, identity, srcImage, identity, region, VK_FILTER_LINEAR);
+    }
   }
 
   static FfxApiResource toFfxResource(const Rc<DxvkImageView>& view, uint32_t state) {
@@ -375,7 +404,31 @@ namespace dxvk {
       setSetting(displaySize, FSROptions::preset(), renderSize);
     }
 
+    RtCamera& camera = device()->getCommon()->getSceneManager().getCamera();
+    const float camNear = camera.getNearPlane();
+    const float camFar = camera.getFarPlane();
+    const bool infiniteDepth = !std::isfinite(camFar) || camFar <= camNear || camFar >= 10000.0f ||
+                               std::abs(camera.getViewToProjection()[2][2]) >= 0.9995;
+
+    auto& autoExposure = device()->getCommon()->metaAutoExposure();
+    const Resources::Resource& exposureTex = autoExposure.getExposureTexture();
+    // FFX SDK 2.4 requires a 2D SAMPLED texture for desc.exposure. Remix's m_exposure is a
+    // VK_IMAGE_TYPE_1D STORAGE-only image, so fall back to FSR's internal auto-exposure.
+    const bool exposureCompatible = exposureTex.image != nullptr &&
+                                    exposureTex.image->info().type == VK_IMAGE_TYPE_2D &&
+                                    (exposureTex.image->info().usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0;
+    const bool useExternalExposure = FSROptions::useAutoExposure() &&
+                                     autoExposure.enabled() &&
+                                     exposureCompatible;
+    const bool wantInternalAutoExposure = !useExternalExposure;
+
+    if (m_context && (infiniteDepth != m_contextInfiniteDepth || wantInternalAutoExposure != m_contextAutoExposure)) {
+      m_recreate = true;
+    }
+
     if (m_recreate || !m_context) {
+      m_contextInfiniteDepth = infiniteDepth;
+      m_contextAutoExposure = wantInternalAutoExposure;
       renderContext->getDevice()->waitForIdle();
       createContext();
       m_recreate = false;
@@ -387,15 +440,10 @@ namespace dxvk {
       return;
     }
 
-    auto& autoExposure = device()->getCommon()->metaAutoExposure();
-    const bool haveExposure = FSROptions::useAutoExposure() &&
-                              autoExposure.enabled() &&
-                              autoExposure.getExposureTexture().image != nullptr;
-
     const Rc<DxvkImageView> colorView    = rtOutput.m_compositeOutput.view(Resources::AccessType::Read);
     const Rc<DxvkImageView> motionView   = rtOutput.m_primaryScreenSpaceMotionVector.view;
     const Rc<DxvkImageView> depthView    = rtOutput.m_primaryDepth.view;
-    const Rc<DxvkImageView> exposureView = haveExposure ? autoExposure.getExposureTexture().view : nullptr;
+    const Rc<DxvkImageView> exposureView = useExternalExposure ? exposureTex.view : nullptr;
     const Rc<DxvkImageView> outputView   = rtOutput.m_finalOutput.view(Resources::AccessType::Write);
 
     const std::array<Rc<DxvkImageView>, 4> inputs = { colorView, motionView, depthView, exposureView };
@@ -414,7 +462,6 @@ namespace dxvk {
       VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     barriers.recordCommands(renderContext->getCommandList());
 
-    RtCamera& camera = device()->getCommon()->getSceneManager().getCamera();
     float jitter[2];
     camera.getJittering(jitter);
     if (FSROptions::invertJitterX()) jitter[0] = -jitter[0];
@@ -459,7 +506,7 @@ namespace dxvk {
       copyPassthrough(renderContext, rtOutput);
     }
 
-    // Return output image to the layout expected by downstream Remix passes
+    // Return output and input images to the layouts expected by downstream Remix passes
     barriers.accessImage(
       outputView->image(), outputView->imageSubresources(),
       VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
@@ -468,6 +515,10 @@ namespace dxvk {
     renderContext->getCommandList()->trackResource<DxvkAccess::Write>(outputView->image());
     for (const auto& input : inputs) {
       if (input != nullptr) {
+        barriers.accessImage(
+          input->image(), input->imageSubresources(),
+          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+          input->imageInfo().layout, input->imageInfo().stages, input->imageInfo().access);
         renderContext->getCommandList()->trackResource<DxvkAccess::Read>(input->image());
       }
     }

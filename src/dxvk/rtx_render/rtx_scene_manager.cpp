@@ -359,8 +359,9 @@ namespace dxvk {
     // BlasEntry GC: remove entries not touched recently.
     // Only GC entries with no linked instances -- instances still reference the BlasEntry
     // for TLAS build, and destroying it would cause a one-frame visibility gap.
-    if (m_device->getCurrentFrameId() > RtxOptions::numFramesToKeepGeometryData()) {
-      const size_t oldestFrame = m_device->getCurrentFrameId() - RtxOptions::numFramesToKeepGeometryData();
+    const uint32_t keepFrames = std::max(kMaxFramesInFlight, RtxOptions::numFramesToKeepGeometryData());
+    if (m_device->getCurrentFrameId() > keepFrames) {
+      const size_t oldestFrame = m_device->getCurrentFrameId() - keepFrames;
       auto& entries = m_drawCallCache.getEntries();
       for (auto iter = entries.begin(); iter != entries.end(); ) {
         if (iter->second.frameLastTouched < oldestFrame &&
@@ -610,7 +611,7 @@ namespace dxvk {
     m_textureCacheGenerationValidForPreserve =
         m_device->getCommon()->getTextureManager().getTextureCacheGeneration();
 
-    manageTextureVram();
+    manageTextureVram(ctx);
 
     // Update graphs before applying any hot-reload: invalidateChangedReplacements runs
     // below and marks GraphInstances for GC in the same frame-end, but garbageCollection
@@ -2881,7 +2882,7 @@ namespace dxvk {
     m_forceFreeUnusedDxvkAllocatorChunks.store(true);
   }
 
-  void SceneManager::manageTextureVram() {
+  void SceneManager::manageTextureVram(const Rc<DxvkContext>& ctx) {
     bool freeUnused = false;
     bool freeTextures = false;
     {
@@ -2892,6 +2893,13 @@ namespace dxvk {
       if (ifTrue_andThenSetFalse(m_forceFreeUnusedDxvkAllocatorChunks)) {
         freeUnused = true;
       }
+    }
+
+    if (freeTextures || freeUnused) {
+      if (ctx.ptr()) {
+        ctx->flushCommandList();
+      }
+      m_device->waitForIdle();
     }
 
     if (freeTextures) {

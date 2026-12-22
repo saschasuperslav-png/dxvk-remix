@@ -94,7 +94,7 @@ namespace dxvk {
   class RtxForkPsycho17 {
     // The peak follows RtxForkHdrOutput::peak(): 1 in SDR, peakNits / paperWhiteNits under HDR10 output.
     RTX_OPTION("rtx.tonemap.psycho17", float, exposure,             1.0f,         "Psycho17: pre-operator exposure multiplier.");
-    RTX_OPTION("rtx.tonemap.psycho17", float, highlights,           1.0f,         "Psycho17: highlight compression strength. Values > 1 compress highlights more aggressively.");
+    RTX_OPTION("rtx.tonemap.psycho17", float, highlights,           1.0f,         "Psycho17: highlight multiplier around mid-gray (psycho17.slangh grade::Highlights). Values > 1 expand/boost highlights exponentially; values < 1 compress highlights; 1.0 = neutral.");
     RTX_OPTION("rtx.tonemap.psycho17", float, shadows,              1.0f,         "Psycho17: shadow lifting strength. Values > 1 lift shadows.");
     RTX_OPTION("rtx.tonemap.psycho17", float, contrast,             1.0f,         "Psycho17: contrast adjustment applied before tone mapping.");
     RTX_OPTION("rtx.tonemap.psycho17", float, purityScale,          1.0f,         "Psycho17: chromatic purity (saturation) scale factor.");

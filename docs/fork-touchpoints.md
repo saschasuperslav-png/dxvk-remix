@@ -4360,3 +4360,26 @@ sampling error averages out under the upsample instead of shimmering.
 - **The resolve writes `m_postFxIntermediateTexture` and copies back**, as
   `dispatchLensEffects` does, because it now reads `m_finalOutput` as well as
   writing it and a single `AliasedResource` cannot be both.
+
+## ZW3 / RDNA 4 Stability, Exposure Compatibility, FSR 4.1.2 & Optimization Fixes (`gemini/zw3-rdna4-fixes`)
+
+- **`src/dxvk/rtx_render/rtx_accel_manager.h` / `rtx_accel_manager.cpp`** — inline tweak.
+  *Resets TLAS and `previousAccelStructure` handles and dynamic BLAS lists in `AccelManager::clear()` so a reload cannot swap a pre-clear TLAS pointing to destroyed BLAS addresses into `BINDING_ACCELERATION_STRUCTURE_PREVIOUS`. Rotates `m_prevActiveDynamicBlases`, tracks active and previous dynamic BLASes on the command list in `buildTlas()`, and raises minimum pooled BLAS retention in `garbageCollection()` to `kMaxFramesInFlight`.*
+- **`src/dxvk/rtx_render/rtx_scene_manager.h` / `rtx_scene_manager.cpp`** — inline tweak.
+  *Enforces `kMaxFramesInFlight` minimum geometry-entry retention in `SceneManager::garbageCollection()`, and flushes/waits for idle in `manageTextureVram(ctx)` before `textureManager.clear()` or `memoryManager().freeUnusedChunks()`.*
+- **`src/dxvk/rtx_render/rtx_bindless_resource_manager.cpp`** — inline tweak.
+  *Sanitizes shrinking descriptor-table tails `[numDescriptors..previousCount)` with dummy descriptors before resizing `descriptorInfos`/`descriptorResources`, and enables `UPDATE_AFTER_BIND` flags when `vulkan12Features` supports them.*
+- **`src/dxvk/rtx_render/rtx_remix_api.cpp`**, **`rtx_fork_hooks.h`**, **`rtx_fork_api_entry.cpp`** — hook.
+  *Adds `fork_hooks::translateLegacyConfigVariable` to translate deleted `rtx.autoExposure.evMinValue`/`evMaxValue` writes into `minExposure`/`maxExposure` and clamp extreme `maxExposure >= 1e5` API writes when legacy EV bounds are active.*
+- **`src/dxvk/rtx_render/rtx_fork_tonemap.h`** — inline doc fix.
+  *Corrects the inverted `rtx.tonemap.psycho17.highlights` description to match `psycho17.slangh` (`> 1` boosts highlights, `< 1` compresses).*
+- **`src/dxvk/rtx_render/rtx_fork_fsr.h` / `rtx_fork_fsr.cpp`** — fork-owned fixes.
+  *Defaults `rtx.fsr.useAutoExposure` to `false`, rejects 1D/non-`SAMPLED` exposure images, chains `ffxCreateContextDescUpscaleVersion`, sets `FFX_UPSCALE_ENABLE_DEPTH_INFINITE` on infinite-far-plane projections, restores input image layouts after `ffxDispatch`, and uses linear `blitImage` in `copyPassthrough()` when extents differ.*
+- **`src/dxvk/rtx_render/rtx_global_volumetrics.h` / `rtx_global_volumetrics.cpp`** & **`src/dxvk/rtx_render/rtx_context.cpp`** — inline tweak.
+  *Skips `dispatchVolumetrics` when `volumeArgs.enable` is false and resets volumetric history on the disabled -> enabled transition.*
+- **`src/dxvk/rtx_render/rtx_options.h`**, **`src/dxvk/shaders/rtx/pass/raytrace_args.h`**, **`src/dxvk/rtx_render/rtx_context.cpp`**, **`src/dxvk/shaders/rtx/algorithm/integrator_direct.slangh`** — inline tweak.
+  *Adds `rtx.directLightAnyHitShadows` (default `true`) appended at the tail of `RaytraceArgs` so `evalNEEPrimary` terminates shadow rays on first opaque hit when Ray Reconstruction is off.*
+- **`src/dxvk/rtx_render/rtx_nrd_context.cpp`** — inline tweak.
+  *Passes `cameraJitter` in pixel units (`jitterVec[0]`, `jitterVec[1]`) instead of dividing by render width/height.*
+- **`src/dxvk/rtx_render/rtx_fork_fsr_framegen.h` / `rtx_fork_fsr_framegen.cpp`** — fork-owned fixes.
+  *Adds `rtx.fsrfg.allowOnWine` and `rtx.fsrfg.suppressOnViewModel` (both default `false`), preserves world motion vectors during FPS view-model frames, and forces async compute FG off under Wine/Proton or MangoHud.*

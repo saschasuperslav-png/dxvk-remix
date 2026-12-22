@@ -904,8 +904,9 @@ namespace dxvk {
       commonSettings.motionVectorScale[2] = commonSettings.motionVectorScale[1]; // Enable 2.5D Motion Vector in NRD, we use the scale that matches previous default NRD scale on Z (mv = mv.xyz * mvScale.xyy)
       commonSettings.cameraJitterPrev[0] = commonSettings.cameraJitter[0];
       commonSettings.cameraJitterPrev[1] = commonSettings.cameraJitter[1];
-      commonSettings.cameraJitter[0] = jitterVec[0] / static_cast<float>(width);
-      commonSettings.cameraJitter[1] = jitterVec[1] / static_cast<float>(height);
+      // NRD CommonSettings::cameraJitter is in pixel units ([-0.5, 0.5]), matching RtCamera::getJittering().
+      commonSettings.cameraJitter[0] = jitterVec[0];
+      commonSettings.cameraJitter[1] = jitterVec[1];
       commonSettings.timeDeltaBetweenFrames = GlobalTime::get().deltaTimeMs();
       commonSettings.frameIndex = device()->getCurrentFrameId();
       commonSettings.accumulationMode = m_settings.m_resetHistory ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;

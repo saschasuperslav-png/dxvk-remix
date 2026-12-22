@@ -67,6 +67,18 @@ namespace dxvk {
   void AccelManager::clear() {
     m_gpuCrashRecorder.clear();
     m_blasPool.clear();
+    m_activeDynamicBlases.clear();
+    m_prevActiveDynamicBlases.clear();
+
+    // Drop TLAS and previous-frame TLAS handles so a subsequent scene load cannot
+    // swap a pre-clear TLAS (referencing destroyed BLAS device addresses) into
+    // BINDING_ACCELERATION_STRUCTURE_PREVIOUS.
+    Resources& resources = m_device->getCommon()->getResources();
+    for (size_t t = 0; t < Tlas::Count; ++t) {
+      Tlas& tlas = resources.getTLAS(static_cast<Tlas::Type>(t));
+      tlas.accelStructure = nullptr;
+      tlas.previousAccelStructure = nullptr;
+    }
 
     // Invalidate incremental rebuild cache
     m_cachedBuckets.clear();
@@ -99,8 +111,8 @@ namespace dxvk {
 
   void AccelManager::garbageCollection() {
     // Can be configured per game: 'rtx.numFramesToKeepBLAS'
-    // Note: keep the BLAS for at least two frames so that they're alive for previous-frame TLAS access.
-    const uint32_t numFramesToKeepBLAS = std::max(RtxOptions::enablePreviousTLAS() ? 2u : 1u, RtxOptions::numFramesToKeepBLAS());
+    // Keep pooled BLASes alive across the full in-flight frame window (plus previous-frame TLAS access).
+    const uint32_t numFramesToKeepBLAS = std::max(kMaxFramesInFlight, RtxOptions::numFramesToKeepBLAS());
 
     // Remove instances past their lifetime or marked for GC explicitly
     const uint32_t currentFrame = m_device->getCurrentFrameId();
@@ -611,6 +623,7 @@ namespace dxvk {
     m_reorderedSurfaces.clear();
     m_reorderedSurfacesFirstIndexOffset.clear();
     m_pointInstancerBatches.clear();
+    m_prevActiveDynamicBlases = m_activeDynamicBlases;
     m_activeDynamicBlases.clear();
     memset(m_pointInstancerSlotsPerType, 0, sizeof(m_pointInstancerSlotsPerType));
     for (auto& mergedInst : m_mergedInstances) {
@@ -1897,7 +1910,19 @@ namespace dxvk {
       VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_SHADER_READ_BIT);
 
     for (auto&& blas : m_blasPool) {
-      ctx->getCommandList()->trackResource<DxvkAccess::Read>(blas->accelStructure);
+      if (blas != nullptr && blas->accelStructure != nullptr) {
+        ctx->getCommandList()->trackResource<DxvkAccess::Read>(blas->accelStructure);
+      }
+    }
+    for (auto&& dynBlas : m_activeDynamicBlases) {
+      if (dynBlas != nullptr && dynBlas->accelStructure != nullptr) {
+        ctx->getCommandList()->trackResource<DxvkAccess::Read>(dynBlas->accelStructure);
+      }
+    }
+    for (auto&& dynBlas : m_prevActiveDynamicBlases) {
+      if (dynBlas != nullptr && dynBlas->accelStructure != nullptr) {
+        ctx->getCommandList()->trackResource<DxvkAccess::Read>(dynBlas->accelStructure);
+      }
     }
 
     size_t totalScratchSize = 0;

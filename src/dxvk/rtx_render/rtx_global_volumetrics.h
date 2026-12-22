@@ -324,6 +324,7 @@ struct WeatherSnapshot;
     Resources::Resource m_volumeSunRadianceCoCg[2];
     bool m_swapTextures = false;
     bool m_rebuildFroxels = false;
+    mutable bool m_wasVolumeEnabled = false;
 
     // Per-frame weather snapshot override. Set once per frame
     // by applyWeatherOverride() (called from rtx_context.cpp before

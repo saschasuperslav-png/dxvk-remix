@@ -500,6 +500,10 @@ struct RaytraceArgs {
   // Fork: rtx.hairCards.* candidate alpha test, filled by rtx_fork_hair_cards.cpp.
   uint hairCardCandidateActive;
 
+  // Fork (Gemini RDNA 4 opt): allow primary direct shadow rays to terminate at first hit when RR is off.
+  // Appended at the END of the struct so no existing field offsets move.
+  uint directLightAnyHitShadows;
+
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
 };

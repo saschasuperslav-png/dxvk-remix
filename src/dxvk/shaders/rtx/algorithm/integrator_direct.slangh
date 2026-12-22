@@ -114,16 +114,33 @@ void evalNEEPrimary(
   VisibilityResult occludedVisibility;
   occludedVisibility.hasOpaqueHit = true;
 
-  VisibilityResult visibility = isValidLightSample ?
-    traceVisibilityRay<visibilityModeEnablePom | visibilityModeAccurateHitDistance | visibilityModeEnableTranslucentMaterials | visibilityModeEnableSubsurfaceMaterials>(
+  VisibilityResult visibility;
+  if (!isValidLightSample)
+  {
+    visibility = occludedVisibility;
+  }
+  else if (cb.directLightAnyHitShadows != 0 && cb.enableDLSSRR == 0)
+  {
+    visibility = traceVisibilityRay<visibilityModeEnablePom | visibilityModeEnableTranslucentMaterials | visibilityModeEnableSubsurfaceMaterials>(
       minimalSurfaceInteraction,
       lightSample.position, rayMask,
       sampledTransportPortalIndex, geometryFlags.portalSpace, pomOpaqueSurfaceEncountered,
       minimalRayInteraction.coneRadius, viewRay.spreadAngle, 1.0, geometryFlags.isViewModel, false,
       sharedSurfaceIndex, SharedTextureCoord[pixelCoordinate],
       isThinOpaqueSubsurface,
-      opaqueSurfaceMaterialInteraction.shadingNormal) :
-    occludedVisibility;
+      opaqueSurfaceMaterialInteraction.shadingNormal);
+  }
+  else
+  {
+    visibility = traceVisibilityRay<visibilityModeEnablePom | visibilityModeAccurateHitDistance | visibilityModeEnableTranslucentMaterials | visibilityModeEnableSubsurfaceMaterials>(
+      minimalSurfaceInteraction,
+      lightSample.position, rayMask,
+      sampledTransportPortalIndex, geometryFlags.portalSpace, pomOpaqueSurfaceEncountered,
+      minimalRayInteraction.coneRadius, viewRay.spreadAngle, 1.0, geometryFlags.isViewModel, false,
+      sharedSurfaceIndex, SharedTextureCoord[pixelCoordinate],
+      isThinOpaqueSubsurface,
+      opaqueSurfaceMaterialInteraction.shadingNormal);
+  }
 
   const bool hasNonSssOpaqueHit = visibility.hasOpaqueHit;
 

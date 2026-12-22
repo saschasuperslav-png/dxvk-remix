@@ -54,7 +54,7 @@ namespace dxvk {
       RTX_OPTION("rtx.fsr", bool, invertJitterY, false, "Flip the sign of vertical jitter passed to FSR. Toggle if the image shimmers or looks blurry.");
       RTX_OPTION("rtx.fsr", float, motionVectorScaleX, 1.0f, "Scale applied to Remix's pixel-space motion vectors (X). Set to -1 if moving objects smear.");
       RTX_OPTION("rtx.fsr", float, motionVectorScaleY, 1.0f, "Scale applied to Remix's pixel-space motion vectors (Y). Set to -1 if moving objects smear.");
-      RTX_OPTION("rtx.fsr", bool, useAutoExposure, true, "Pass Remix's auto-exposure texture to FSR. If disabled, FSR computes its own exposure.");
+      RTX_OPTION("rtx.fsr", bool, useAutoExposure, false, "Pass Remix's auto-exposure texture to FSR when it is a 2D SAMPLED image. When disabled (recommended), FSR computes its own internal auto-exposure via FFX_UPSCALE_ENABLE_AUTO_EXPOSURE.");
       RTX_OPTION("rtx.fsr", bool, enableHDR, true, "Enable HDR linear radiance mode for FSR input/output.");
       RTX_OPTION("rtx.fsr", bool, debugChecking, false, "Enable FSR runtime API validation messages in the Remix log.");
     };
@@ -106,6 +106,8 @@ namespace dxvk {
     VkExtent2D m_outputSize = { 0, 0 };
     VkExtent2D m_contextMaxRenderSize = { 0, 0 };
     VkExtent2D m_contextOutputSize = { 0, 0 };
+    bool m_contextInfiniteDepth = false;
+    bool m_contextAutoExposure = true;
     float m_lastResolutionScale = -1.0f;
     std::string m_providerName = "FSR (not loaded)";
 #else

@@ -49,6 +49,8 @@
 #undef FFX_API_ENTRY
 #define FFX_API_ENTRY
 
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 #include <mutex>
 #include <map>
@@ -387,24 +389,38 @@ namespace dxvk {
       &queues.imageAcquire,
     };
 
-    for (const DxvkDeviceQueue* candidate : asyncCandidates) {
-      if (candidate->queueHandle == VK_NULL_HANDLE)
-        continue;
+    const bool isWine = (::GetModuleHandleA("winevulkan.dll") != nullptr);
+    const char* mangoEnv = ::getenv("MANGOHUD");
+    const bool isMangoHud = (mangoEnv != nullptr && std::strcmp(mangoEnv, "1") == 0) ||
+                            (::GetModuleHandleA("VkLayer_MangoHud.dll") != nullptr) ||
+                            (::GetModuleHandleA("libMangoHud.so") != nullptr);
 
-      if (queueCollides(candidate->queueHandle, gameQueueInfo.queueHandle))
-        continue;
+    if (isWine || isMangoHud) {
+      Logger::warn(str::format(
+        "FSR FG: Disabling async compute workloads (wine=", isWine,
+        ", mangohud=", isMangoHud, ") to avoid vkWaitSemaphores deadlocks"));
+      asyncQueueInfo.queueHandle = VK_NULL_HANDLE;
+      asyncQueueInfo.queueFamily = gameQueueInfo.queueFamily;
+    } else {
+      for (const DxvkDeviceQueue* candidate : asyncCandidates) {
+        if (candidate->queueHandle == VK_NULL_HANDLE)
+          continue;
 
-      if (queueCollides(candidate->queueHandle, presentQueueInfo.queueHandle))
-        continue;
+        if (queueCollides(candidate->queueHandle, gameQueueInfo.queueHandle))
+          continue;
 
-      if (queueCollides(candidate->queueHandle, imageAcquireQueueInfo.queueHandle))
-        continue;
+        if (queueCollides(candidate->queueHandle, presentQueueInfo.queueHandle))
+          continue;
 
-      if (!queueFamilyHasFlags(candidate->queueFamily, VK_QUEUE_COMPUTE_BIT))
-        continue;
+        if (queueCollides(candidate->queueHandle, imageAcquireQueueInfo.queueHandle))
+          continue;
 
-      asyncQueueInfo = *candidate;
-      break;
+        if (!queueFamilyHasFlags(candidate->queueFamily, VK_QUEUE_COMPUTE_BIT))
+          continue;
+
+        asyncQueueInfo = *candidate;
+        break;
+      }
     }
 
     if (asyncQueueInfo.queueHandle == VK_NULL_HANDLE) {
@@ -915,12 +931,12 @@ namespace dxvk {
     prepareDesc.frameID = fgFrameId;
     prepareDesc.flags = 0;
     prepareDesc.renderSize = { renderWidth, renderHeight };
-    prepareDesc.jitterOffset = viewModelActive
+    const bool suppressForVm = viewModelActive && DxvkFSRFrameGen::suppressOnViewModel();
+    prepareDesc.jitterOffset = suppressForVm
       ? decltype(prepareDesc.jitterOffset){ 0.0f, 0.0f }
       : decltype(prepareDesc.jitterOffset){ jitter[0], jitter[1] };  // Same jitter as FSR upscaler
-    // View-model motion is often from a different camera and can cause severe FG reprojection trails.
-    // On those frames, suppress MV contribution so FG relies on non-MV cues instead of mixed-camera vectors.
-    prepareDesc.motionVectorScale = viewModelActive
+    // Keep world motion vectors active for first-person view models unless legacy suppression is requested.
+    prepareDesc.motionVectorScale = suppressForVm
       ? decltype(prepareDesc.motionVectorScale){ 0.0f, 0.0f }
       : decltype(prepareDesc.motionVectorScale){ 1.0f, 1.0f }; // Motion vectors already in pixel units (like DLSS)
     prepareDesc.frameTimeDelta = deltaTimeMs;
@@ -930,9 +946,7 @@ namespace dxvk {
     prepareDesc.viewSpaceToMetersFactor = 1.0f;
     prepareDesc.depth = createFfxResource(depth, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ, FFX_API_RESOURCE_USAGE_DEPTHTARGET);
     prepareDesc.motionVectors = createFfxResource(motionVectors, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
-    // View-model animation frequently violates the single-camera assumption used by FG reprojection.
-    // Reset FG history on those frames to reduce persistent first-person trails.
-    prepareDesc.unused_reset = resetHistory || viewModelActive;
+    prepareDesc.unused_reset = resetHistory || suppressForVm;
     
     // Add camera info for better quality (FSR 3.1.4+)
     ffx::DispatchDescFrameGenerationPrepareCameraInfo cameraInfo{};
@@ -1111,8 +1125,8 @@ namespace dxvk {
   void DxvkFSRFGPresenter::createFFXContexts() {
     Logger::info("FSR FG Presenter: Creating FFX contexts (lazy initialization)");
 
-    if (::GetModuleHandleA("winevulkan.dll") != nullptr) {
-      Logger::warn("FSR FG Presenter: winevulkan detected, disabling FSR FG for this session to avoid present deadlocks");
+    if (::GetModuleHandleA("winevulkan.dll") != nullptr && !DxvkFSRFrameGen::allowOnWine()) {
+      Logger::warn("FSR FG Presenter: winevulkan detected and rtx.fsrfg.allowOnWine is False, disabling FSR FG for this session to avoid present deadlocks");
       m_disableFsrFgForSession = true;
       m_contextCreated = false;
       return;
@@ -1356,8 +1370,8 @@ namespace dxvk {
     // every present went through it. Without a swap chain (zero-sized window)
     // there is nothing to wrap. presentImage() creates the contexts lazily once
     // frame generation is enabled.
-    if (!m_disableFsrFgForSession && ::GetModuleHandleA("winevulkan.dll") != nullptr) {
-      Logger::warn("FSR FG Presenter: winevulkan detected, disabling FSR FG for this session to avoid present deadlocks");
+    if (!m_disableFsrFgForSession && ::GetModuleHandleA("winevulkan.dll") != nullptr && !DxvkFSRFrameGen::allowOnWine()) {
+      Logger::warn("FSR FG Presenter: winevulkan detected and rtx.fsrfg.allowOnWine is False, disabling FSR FG for this session to avoid present deadlocks");
       m_disableFsrFgForSession = true;
     }
 

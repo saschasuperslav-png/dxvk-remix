@@ -1862,6 +1862,13 @@ namespace {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
 
+    // NV-DXVK start: translate legacy auto-exposure EV keys removed in Remix Plus
+    remixapi_ErrorCode legacyResult = REMIXAPI_ERROR_CODE_SUCCESS;
+    if (dxvk::fork_hooks::translateLegacyConfigVariable(key, value, legacyResult)) {
+      return legacyResult;
+    }
+    // NV-DXVK end
+
     std::string strKey = std::string{ key };
 
     dxvk::RtxOptionImpl* option = dxvk::RtxOptionImpl::getOptionByFullName(strKey);

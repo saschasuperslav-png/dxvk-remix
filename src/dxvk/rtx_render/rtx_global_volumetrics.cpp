@@ -824,8 +824,10 @@ namespace dxvk {
       ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Volume Froxel Max Distance set to ", volumeArgs.froxelMaxDistance, " but current camera frustum allows only a maximum of ", cameraFrustumMaxDistance)));
     }
 
-    // Note: We need to invalidate the volumetric history buffers (radiance and age buffers) when detecting camera cut to avoid accumulating the history from different scenes
-    volumeArgs.resetHistory = isViewHistoryInvalidated;
+    // Invalidate volumetric history buffers on camera cut or when re-enabling after being skipped.
+    const bool reenabledFromDisabled = volumeArgs.enable && !m_wasVolumeEnabled;
+    m_wasVolumeEnabled = volumeArgs.enable;
+    volumeArgs.resetHistory = isViewHistoryInvalidated || reenabledFromDisabled;
 
     return volumeArgs;
   }

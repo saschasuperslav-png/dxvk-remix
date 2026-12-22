@@ -156,6 +156,12 @@ namespace dxvk {
     // RTX_OPTION accessors
     RTX_OPTION_ENV("rtx.fsrfg", bool, enable, false, "RTX_FSRFG_ENABLE", 
       "Enables FSR 3 frame generation which generates interpolated frames to increase framerate.");
+    RTX_OPTION("rtx.fsrfg", bool, allowOnWine, false,
+      "Allow FSR frame generation swapchain proxy creation under Wine/Proton (winevulkan.dll). "
+      "Defaults to False for safety; when enabled, async compute FG is forced off automatically.");
+    RTX_OPTION("rtx.fsrfg", bool, suppressOnViewModel, false,
+      "Legacy fallback: zero motion vectors and reset FSR FG history whenever a view model is active. "
+      "Defaults to False so first-person gameplay preserves world motion vectors.");
 
     /**
      * \brief Create swapchain proxy context

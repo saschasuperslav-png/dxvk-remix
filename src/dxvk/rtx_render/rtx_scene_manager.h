@@ -290,7 +290,7 @@ public:
 
   void requestTextureVramFree();
   void requestVramCompaction();
-  void manageTextureVram();
+  void manageTextureVram(const Rc<DxvkContext>& ctx = nullptr);
 
   bool isThinOpaqueMaterialExist() const { return m_thinOpaqueCount > 0; }
   bool isSssMaterialExist() const { return m_sssCount > 0; }

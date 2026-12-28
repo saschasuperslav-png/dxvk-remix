@@ -1229,7 +1229,6 @@ namespace dxvk {
     constants.enableSeparateUnorderedApproximations = RtxOptions::enableSeparateUnorderedApproximations() && getResourceManager().getTLAS(Tlas::Unordered).accelStructure != nullptr;
     constants.enableDirectTranslucentShadows = RtxOptions::enableDirectTranslucentShadows();
     constants.enableDirectAlphaBlendShadows = RtxOptions::enableDirectAlphaBlendShadows();
-    constants.directLightAnyHitShadows = RtxOptions::directLightAnyHitShadows() ? 1u : 0u;
     constants.enableIndirectTranslucentShadows = RtxOptions::enableIndirectTranslucentShadows();
     constants.enableIndirectAlphaBlendShadows = RtxOptions::enableIndirectAlphaBlendShadows();
     constants.enableRussianRoulette = RtxOptions::enableRussianRoulette();

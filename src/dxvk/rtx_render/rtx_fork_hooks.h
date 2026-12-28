@@ -543,18 +543,6 @@ namespace dxvk {
       D3D9DeviceEx*        remixDevice,
       remixapi_VramStats*  out_stats);
 
-    // Translates legacy config variables removed in Remix Plus (e.g.
-    // rtx.autoExposure.evMinValue / evMaxValue) to their Perceptual Auto-Exposure
-    // equivalents (minExposure / maxExposure), and clamps extreme API writes to
-    // maxExposure (>= 1e5) when legacy EV bounds are active.
-    // Caller must hold s_mutex in rtx_remix_api.cpp.
-    // Returns true if the call was handled completely by the compatibility shim.
-    // Implementation in rtx_fork_api_entry.cpp.
-    bool translateLegacyConfigVariable(
-      const char*          key,
-      const char*          value,
-      remixapi_ErrorCode&  outResult);
-
     // Populates the tonemap-operator-related fields of the global tonemapper's
     // shader args struct (tonemapOperator + per-operator param blocks for
     // Hable, AgX, Lottes, Psycho17). Called from

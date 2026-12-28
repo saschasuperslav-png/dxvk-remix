@@ -220,8 +220,8 @@ namespace dxvk {
     outRenderSize[0] = m_inputSize.width;
     outRenderSize[1] = m_inputSize.height;
 
-    if (m_inputSize.width > m_contextMaxRenderSize.width ||
-        m_inputSize.height > m_contextMaxRenderSize.height ||
+    if (m_inputSize.width != m_contextMaxRenderSize.width ||
+        m_inputSize.height != m_contextMaxRenderSize.height ||
         m_outputSize.width != m_contextOutputSize.width ||
         m_outputSize.height != m_contextOutputSize.height) {
       m_recreate = true;
@@ -298,7 +298,7 @@ namespace dxvk {
     if (FSROptions::debugChecking()) {
       desc.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
     }
-    desc.maxRenderSize = { m_outputSize.width, m_outputSize.height };
+    desc.maxRenderSize = { m_inputSize.width, m_inputSize.height };
     desc.maxUpscaleSize = { m_outputSize.width, m_outputSize.height };
     desc.fpMessage = &ffxMessageCallback;
 
@@ -309,7 +309,7 @@ namespace dxvk {
       return;
     }
     m_context = ctx;
-    m_contextMaxRenderSize = { m_outputSize.width, m_outputSize.height };
+    m_contextMaxRenderSize = m_inputSize;
     m_contextOutputSize = m_outputSize;
 
     ffxQueryGetProviderVersion versionQuery = {};
@@ -408,8 +408,8 @@ namespace dxvk {
     RtCamera& camera = device()->getCommon()->getSceneManager().getCamera();
     const float camNear = camera.getNearPlane();
     const float camFar = camera.getFarPlane();
-    const bool infiniteDepth = !std::isfinite(camFar) || camFar <= camNear || camFar >= 10000.0f ||
-                               std::abs(camera.getViewToProjection()[2][2]) >= 0.9995;
+    const bool infiniteDepth = !std::isfinite(camFar) || camFar <= camNear ||
+                               std::abs(camera.getViewToProjection()[2][2]) >= 0.999999;
 
     auto& autoExposure = device()->getCommon()->metaAutoExposure();
     const Resources::Resource& exposureTex = autoExposure.getExposureTexture();

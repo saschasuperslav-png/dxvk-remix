@@ -415,6 +415,16 @@ namespace dxvk {
 
       GraphicsPreset preferredDefault = GraphicsPreset::Low;
 
+      // figure out how much vidmem we have before picking architecture defaults
+      VkPhysicalDeviceMemoryProperties memProps = device->adapter()->memoryProperties();
+      VkDeviceSize vidMemSize = 0;
+      for (uint32_t i = 0; i < memProps.memoryTypeCount; i++) {
+        if (memProps.memoryTypes[i].propertyFlags == VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+          vidMemSize = memProps.memoryHeaps[memProps.memoryTypes[i].heapIndex].size;
+          break;
+        }
+      }
+
       if (vendorID == static_cast<uint32_t>(DxvkGpuVendor::Nvidia)) {
         const NV_GPU_ARCHITECTURE_ID archId = getNvidiaArch();
 
@@ -439,6 +449,10 @@ namespace dxvk {
           Logger::info("NVIDIA Blackwell architecture detected, setting default graphics settings to High");
           preferredDefault = GraphicsPreset::High;
         }
+      } else if (vendorID == static_cast<uint32_t>(DxvkGpuVendor::Amd) &&
+                 vidMemSize > 12ull * 1024 * 1024 * 1024) {
+        Logger::info("AMD high-VRAM GPU detected, setting default graphics settings to Medium");
+        preferredDefault = GraphicsPreset::Medium;
       } else {
         // Default to low if we don't know the hardware
         Logger::info("Non-NVIDIA architecture detected, setting default graphics settings to Low");
@@ -453,16 +467,6 @@ namespace dxvk {
         // updatePresetFromUpscaler just needs to be called in the right places).
         RtxOptions::nisPreset.setDeferred(NisPreset::Performance);
         RtxOptions::taauPreset.setDeferred(TaauPreset::Performance);
-      }
-
-      // figure out how much vidmem we have
-      VkPhysicalDeviceMemoryProperties memProps = device->adapter()->memoryProperties();
-      VkDeviceSize vidMemSize = 0;
-      for (uint32_t i = 0; i < memProps.memoryTypeCount; i++) {
-        if (memProps.memoryTypes[i].propertyFlags == VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-          vidMemSize = memProps.memoryHeaps[memProps.memoryTypes[i].heapIndex].size;
-          break;
-        }
       }
 
       // for 8GB GPUs we lower the quality even further.
@@ -632,12 +636,9 @@ namespace dxvk {
       preferredIntegrateDirectRaytraceMode = DxvkPathtracerIntegrateDirect::RaytraceMode::RayQuery;
 
       if (vendorID == static_cast<uint32_t>(DxvkGpuVendor::Nvidia)
-        || driverID == VK_DRIVER_ID_MESA_RADV
         || driverID == VK_DRIVER_ID_AMD_PROPRIETARY) {
-        // Default to a mixture of Trace Ray and Ray Query on NVIDIA, RADV, and AMD proprietary
-        if (driverID == VK_DRIVER_ID_MESA_RADV) {
-          Logger::info("RADV driver detected, setting default raytrace modes to Trace Ray (Indirect Integrate) and Ray Query (GBuffer, Direct Integrate)");
-        } else if (driverID == VK_DRIVER_ID_AMD_PROPRIETARY) {
+        // Default to a mixture of Trace Ray and Ray Query on NVIDIA and AMD proprietary
+        if (driverID == VK_DRIVER_ID_AMD_PROPRIETARY) {
           Logger::info("AMD driver detected, setting default raytrace modes to Trace Ray (Indirect Integrate) and Ray Query (GBuffer, Direct Integrate)");
         } else {
           Logger::info("NVIDIA architecture detected, setting default raytrace modes to Trace Ray (Indirect Integrate) and Ray Query (GBuffer, Direct Integrate)");
@@ -645,8 +646,12 @@ namespace dxvk {
 
         preferredIntegrateIndirectRaytraceMode = DxvkPathtracerIntegrateIndirect::RaytraceMode::TraceRay;
       } else {
-        // Default to Ray Query on Unknown
-        Logger::info("Non-NVIDIA architecture detected, setting default raytrace modes to Ray Query");
+        // Default to Ray Query (Compute Shader) on RADV and non-NVIDIA architectures to avoid RT pipeline SBT/stack overhead
+        if (driverID == VK_DRIVER_ID_MESA_RADV) {
+          Logger::info("RADV driver detected, setting default raytrace modes to Ray Query (GBuffer, Direct Integrate, Indirect Integrate)");
+        } else {
+          Logger::info("Non-NVIDIA architecture detected, setting default raytrace modes to Ray Query");
+        }
 
         preferredIntegrateIndirectRaytraceMode = DxvkPathtracerIntegrateIndirect::RaytraceMode::RayQuery;
       }

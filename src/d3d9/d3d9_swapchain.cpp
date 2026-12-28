@@ -427,7 +427,17 @@ namespace dxvk {
 
     InitRamp();
 
-    // Apply initial window mode and fullscreen state
+    // Apply initial window mode and fullscreen state.
+    // Guard m_refPrivate while constructing: on Wine, SetWindowLongPtr inside
+    // HookWindowProc / EnterFullscreenMode synchronously dispatches WM_STYLECHANGED
+    // to D3D9WindowProc, whose AddRef()/Release() probe would otherwise drop
+    // m_refPrivate 0 -> 1 -> 0 and delete `this` before Com<> takes ownership.
+    struct CtorPrivateRefGuard {
+      std::atomic<uint32_t>& ref;
+      explicit CtorPrivateRefGuard(std::atomic<uint32_t>& r) : ref(r) { ref.fetch_add(1); }
+      ~CtorPrivateRefGuard() { ref.fetch_sub(1); }
+    } ctorPrivateRefGuard(m_refPrivate);
+
     const bool modifyWindow = !(m_parent->m_behaviorFlags & D3DCREATE_NOWINDOWCHANGES);
     if (!m_presentParams.Windowed && (modifyWindow && FAILED(EnterFullscreenMode(pPresentParams, pFullscreenDisplayMode)))) {
       throw DxvkError("D3D9: Failed to set initial fullscreen state");

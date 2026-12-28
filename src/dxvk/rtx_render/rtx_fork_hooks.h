@@ -594,6 +594,11 @@ namespace dxvk {
     // Implementation in rtx_fork_fsr.cpp.
     bool fsrRuntimeAvailable();
 
+    // True when amd_fidelityfx_loader_vk.dll (FSR SDK 2.4+ / FSR 4.1.2) is present
+    // next to d3d9.dll. Used to auto-select FSR instead of TAAU on non-NVIDIA GPUs.
+    // Implementation in rtx_fork_fsr.cpp.
+    bool fsrUpscalerAvailable();
+
     // True when FSR is the selected upscaler *and* its pass is active this
     // frame. Called from RtxContext::getCurrentUpscaler.
     // Requires friend access to RtxContext::m_common.

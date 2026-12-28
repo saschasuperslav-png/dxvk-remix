@@ -576,7 +576,8 @@ namespace dxvk {
     }
 
     if (RtxOptions::upscalerType() == UpscalerType::DLSS && !common->metaDLSS().supportsDLSS()) {
-      RtxOptions::upscalerType.setDeferred(UpscalerType::TAAU);
+      RtxOptions::upscalerType.setDeferred(
+        fork_hooks::fsrUpscalerAvailable() ? UpscalerType::FSR : UpscalerType::TAAU);
     }
 
     if (DxvkDLFG::enable() && !common->metaDLFG().supportsDLFG()) {

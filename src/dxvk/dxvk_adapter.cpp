@@ -488,10 +488,87 @@ namespace dxvk {
       extensionsEnabled);
     // NV-DXVK end
 
-    // NV-DXVK start: FSR 3.1 - required by the FidelityFX SDK's internal
-    // allocator. Only requested when the FidelityFX runtime is actually present.
-    if (fork_hooks::fsrRuntimeAvailable() && m_deviceExtensions.supports(VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME))
+    // NV-DXVK start: FSR 4.1.2 / 3.1 - required by FidelityFX SDK's allocator and ML FP8 WMMA passes.
+    if (m_deviceExtensions.supports(VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME))
       extensionsEnabled.add(VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME);
+
+    // Local ABI-stable feature structs so this compiles against any Vulkan header version.
+    struct Fsr4CoopMatrixFeatures {
+      VkStructureType sType;
+      void*           pNext;
+      VkBool32        cooperativeMatrix;
+      VkBool32        cooperativeMatrixRobustBufferAccess;
+    };
+    struct Fsr4ShaderFloat8Features {
+      VkStructureType sType;
+      void*           pNext;
+      VkBool32        shaderFloat8;
+      VkBool32        shaderFloat8CooperativeMatrix;
+    };
+    struct Fsr4ShaderBfloat16Features {
+      VkStructureType sType;
+      void*           pNext;
+      VkBool32        shaderBFloat16Type;
+      VkBool32        shaderBFloat16DotProduct;
+      VkBool32        shaderBFloat16CooperativeMatrix;
+    };
+    struct Fsr4SubgroupSizeControlFeatures {
+      VkStructureType sType;
+      void*           pNext;
+      VkBool32        subgroupSizeControl;
+      VkBool32        computeFullSubgroups;
+    };
+    struct Fsr4ShaderIntDotProductFeatures {
+      VkStructureType sType;
+      void*           pNext;
+      VkBool32        shaderIntegerDotProduct;
+    };
+
+    const bool hasCoopMatrixExt    = m_deviceExtensions.supports("VK_KHR_cooperative_matrix");
+    const bool hasShaderFloat8Ext  = m_deviceExtensions.supports("VK_EXT_shader_float8");
+    const bool hasShaderBfloat16Ext = m_deviceExtensions.supports("VK_KHR_shader_bfloat16");
+    const bool hasSubgroupCtrlExt  = m_deviceExtensions.supports("VK_EXT_subgroup_size_control");
+    const bool hasIntDotProdExt    = m_deviceExtensions.supports("VK_KHR_shader_integer_dot_product");
+
+    Fsr4CoopMatrixFeatures         fsrCoopMatrix     = { static_cast<VkStructureType>(1000506000), nullptr, VK_FALSE, VK_FALSE };
+    Fsr4ShaderFloat8Features       fsrShaderFloat8   = { static_cast<VkStructureType>(1000567000), nullptr, VK_FALSE, VK_FALSE };
+    Fsr4ShaderBfloat16Features     fsrShaderBfloat16 = { static_cast<VkStructureType>(1000141000), nullptr, VK_FALSE, VK_FALSE, VK_FALSE };
+    Fsr4SubgroupSizeControlFeatures fsrSubgroupCtrl  = { static_cast<VkStructureType>(1000225002), nullptr, VK_FALSE, VK_FALSE };
+    Fsr4ShaderIntDotProductFeatures fsrIntDotProd    = { static_cast<VkStructureType>(1000280000), nullptr, VK_FALSE };
+
+    {
+      VkPhysicalDeviceFeatures2 fsrQuery = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, nullptr };
+      if (hasCoopMatrixExt)     fsrCoopMatrix.pNext     = std::exchange(fsrQuery.pNext, &fsrCoopMatrix);
+      if (hasShaderFloat8Ext)   fsrShaderFloat8.pNext   = std::exchange(fsrQuery.pNext, &fsrShaderFloat8);
+      if (hasShaderBfloat16Ext) fsrShaderBfloat16.pNext = std::exchange(fsrQuery.pNext, &fsrShaderBfloat16);
+      if (hasSubgroupCtrlExt)   fsrSubgroupCtrl.pNext   = std::exchange(fsrQuery.pNext, &fsrSubgroupCtrl);
+      if (hasIntDotProdExt)     fsrIntDotProd.pNext     = std::exchange(fsrQuery.pNext, &fsrIntDotProd);
+      if (fsrQuery.pNext != nullptr) {
+        m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &fsrQuery);
+      }
+      fsrCoopMatrix.pNext     = nullptr;
+      fsrShaderFloat8.pNext   = nullptr;
+      fsrShaderBfloat16.pNext = nullptr;
+      fsrSubgroupCtrl.pNext   = nullptr;
+      fsrIntDotProd.pNext     = nullptr;
+    }
+
+    const bool enableFsrCoopMatrix = hasCoopMatrixExt && fsrCoopMatrix.cooperativeMatrix == VK_TRUE;
+    const bool enableFsrFloat8     = hasShaderFloat8Ext &&
+      (fsrShaderFloat8.shaderFloat8 == VK_TRUE || fsrShaderFloat8.shaderFloat8CooperativeMatrix == VK_TRUE);
+    const bool enableFsrBfloat16   = hasShaderBfloat16Ext &&
+      (fsrShaderBfloat16.shaderBFloat16Type == VK_TRUE ||
+       fsrShaderBfloat16.shaderBFloat16DotProduct == VK_TRUE ||
+       fsrShaderBfloat16.shaderBFloat16CooperativeMatrix == VK_TRUE);
+    const bool enableFsrSubgroupCtrl = hasSubgroupCtrlExt &&
+      (fsrSubgroupCtrl.subgroupSizeControl == VK_TRUE || fsrSubgroupCtrl.computeFullSubgroups == VK_TRUE);
+    const bool enableFsrIntDotProd = hasIntDotProdExt && fsrIntDotProd.shaderIntegerDotProduct == VK_TRUE;
+
+    if (enableFsrCoopMatrix)   extensionsEnabled.add("VK_KHR_cooperative_matrix");
+    if (enableFsrFloat8)       extensionsEnabled.add("VK_EXT_shader_float8");
+    if (enableFsrBfloat16)     extensionsEnabled.add("VK_KHR_shader_bfloat16");
+    if (enableFsrSubgroupCtrl) extensionsEnabled.add("VK_EXT_subgroup_size_control");
+    if (enableFsrIntDotProd)   extensionsEnabled.add("VK_KHR_shader_integer_dot_product");
     // NV-DXVK end
 
     // Enable additional extensions if necessary
@@ -542,6 +619,10 @@ namespace dxvk {
     enabledFeatures.vulkan12Features.storageBuffer8BitAccess = VK_TRUE;
     enabledFeatures.vulkan12Features.uniformAndStorageBuffer8BitAccess = VK_TRUE;
     enabledFeatures.vulkan12Features.timelineSemaphore = VK_TRUE;
+    // NV-DXVK start: FSR 4.1.2 Vulkan memory model support
+    enabledFeatures.vulkan12Features.vulkanMemoryModel = m_deviceFeatures.vulkan12Features.vulkanMemoryModel;
+    enabledFeatures.vulkan12Features.vulkanMemoryModelDeviceScope = m_deviceFeatures.vulkan12Features.vulkanMemoryModelDeviceScope;
+    // NV-DXVK end
 
     // NV-DXVK start: RTXIO
 #ifdef WITH_RTXIO
@@ -877,6 +958,35 @@ namespace dxvk {
     // NV-DXVK start: Integrate Aftermath
     if (devExtensions.nvDeviceDiagnostics && instance->options().enableAftermath)
       deviceDiag.pNext = std::exchange(info.pNext, &deviceDiag);
+    // NV-DXVK end
+
+    // NV-DXVK start: FSR 4.1.2 FP8 cooperative matrix & compute feature structs (chained on info.pNext
+    // so enabledFeatures.core.pNext never retains stack-local pointers in DxvkDevice).
+    if (enableFsrCoopMatrix) {
+      fsrCoopMatrix.cooperativeMatrixRobustBufferAccess = VK_FALSE;
+      fsrCoopMatrix.pNext = std::exchange(info.pNext, &fsrCoopMatrix);
+    }
+    if (enableFsrFloat8) {
+      fsrShaderFloat8.pNext = std::exchange(info.pNext, &fsrShaderFloat8);
+    }
+    if (enableFsrBfloat16) {
+      fsrShaderBfloat16.pNext = std::exchange(info.pNext, &fsrShaderBfloat16);
+    }
+    if (enableFsrSubgroupCtrl) {
+      fsrSubgroupCtrl.pNext = std::exchange(info.pNext, &fsrSubgroupCtrl);
+    }
+    if (enableFsrIntDotProd) {
+      fsrIntDotProd.pNext = std::exchange(info.pNext, &fsrIntDotProd);
+    }
+    if (enableFsrCoopMatrix || enableFsrFloat8) {
+      Logger::info(str::format("FSR 4 Vulkan features enabled: coopMatrix=", enableFsrCoopMatrix,
+        " float8=", (enableFsrFloat8 && fsrShaderFloat8.shaderFloat8),
+        " float8CoopMatrix=", (enableFsrFloat8 && fsrShaderFloat8.shaderFloat8CooperativeMatrix),
+        " bfloat16=", enableFsrBfloat16,
+        " subgroupCtrl=", enableFsrSubgroupCtrl,
+        " intDotProd=", enableFsrIntDotProd,
+        " memModel=", (enabledFeatures.vulkan12Features.vulkanMemoryModel == VK_TRUE)));
+    }
     // NV-DXVK end
 
     VkDevice device = VK_NULL_HANDLE;

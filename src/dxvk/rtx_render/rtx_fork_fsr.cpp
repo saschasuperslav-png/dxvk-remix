@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <windows.h>
 
 #include "rtx.h"
@@ -444,9 +445,12 @@ namespace dxvk {
     const Rc<DxvkImageView> motionView   = rtOutput.m_primaryScreenSpaceMotionVector.view;
     const Rc<DxvkImageView> depthView    = rtOutput.m_primaryDepth.view;
     const Rc<DxvkImageView> exposureView = useExternalExposure ? exposureTex.view : nullptr;
+    const Rc<DxvkImageView> reactiveView = FSROptions::useReactiveMask()
+      ? rtOutput.m_sharedBiasCurrentColorMask.view(Resources::AccessType::Read)
+      : nullptr;
     const Rc<DxvkImageView> outputView   = rtOutput.m_finalOutput.view(Resources::AccessType::Write);
 
-    const std::array<Rc<DxvkImageView>, 4> inputs = { colorView, motionView, depthView, exposureView };
+    const std::array<Rc<DxvkImageView>, 5> inputs = { colorView, motionView, depthView, exposureView, reactiveView };
     for (const auto& input : inputs) {
       if (input == nullptr) {
         continue;
@@ -481,7 +485,7 @@ namespace dxvk {
     desc.depth = toFfxResource(depthView, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     desc.motionVectors = toFfxResource(motionView, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     desc.exposure = toFfxResource(exposureView, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-    desc.reactive = FfxApiResource {};
+    desc.reactive = toFfxResource(reactiveView, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     desc.transparencyAndComposition = FfxApiResource {};
     desc.output = toFfxResource(outputView, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
     desc.jitterOffset = { jitter[0], jitter[1] };
@@ -493,8 +497,10 @@ namespace dxvk {
     desc.frameTimeDelta = frameTimeDeltaMs;
     desc.preExposure = 1.0f;
     desc.reset = resetHistory;
-    desc.cameraNear = camera.getNearPlane();
-    desc.cameraFar = camera.getFarPlane();
+    desc.cameraNear = std::max(camNear, 1e-4f);
+    desc.cameraFar = m_contextInfiniteDepth
+      ? std::numeric_limits<float>::max()
+      : std::max(camFar, desc.cameraNear + 0.01f);
     desc.cameraFovAngleVertical = camera.getFov();
     desc.viewSpaceToMetersFactor = 1.0f;
     desc.flags = 0;
@@ -539,6 +545,19 @@ namespace dxvk {
         }
         Logger::info("FSR FG: amd_fidelityfx_vk.dll loaded.");
         return true;
+      }();
+      return available;
+    }
+
+    bool fsrUpscalerAvailable() {
+      static const bool available = [] {
+        HMODULE mod = loadDllNearRemixModule(kLoaderDllW);
+        if (mod == nullptr) {
+          return false;
+        }
+        const bool ok = ::GetProcAddress(mod, "ffxCreateContext") != nullptr;
+        ::FreeLibrary(mod);
+        return ok;
       }();
       return available;
     }

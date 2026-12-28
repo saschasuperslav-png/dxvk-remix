@@ -964,19 +964,19 @@ namespace dxvk {
     // so enabledFeatures.core.pNext never retains stack-local pointers in DxvkDevice).
     if (enableFsrCoopMatrix) {
       fsrCoopMatrix.cooperativeMatrixRobustBufferAccess = VK_FALSE;
-      fsrCoopMatrix.pNext = std::exchange(info.pNext, &fsrCoopMatrix);
+      fsrCoopMatrix.pNext = const_cast<void*>(std::exchange(info.pNext, &fsrCoopMatrix));
     }
     if (enableFsrFloat8) {
-      fsrShaderFloat8.pNext = std::exchange(info.pNext, &fsrShaderFloat8);
+      fsrShaderFloat8.pNext = const_cast<void*>(std::exchange(info.pNext, &fsrShaderFloat8));
     }
     if (enableFsrBfloat16) {
-      fsrShaderBfloat16.pNext = std::exchange(info.pNext, &fsrShaderBfloat16);
+      fsrShaderBfloat16.pNext = const_cast<void*>(std::exchange(info.pNext, &fsrShaderBfloat16));
     }
     if (enableFsrSubgroupCtrl) {
-      fsrSubgroupCtrl.pNext = std::exchange(info.pNext, &fsrSubgroupCtrl);
+      fsrSubgroupCtrl.pNext = const_cast<void*>(std::exchange(info.pNext, &fsrSubgroupCtrl));
     }
     if (enableFsrIntDotProd) {
-      fsrIntDotProd.pNext = std::exchange(info.pNext, &fsrIntDotProd);
+      fsrIntDotProd.pNext = const_cast<void*>(std::exchange(info.pNext, &fsrIntDotProd));
     }
     if (enableFsrCoopMatrix || enableFsrFloat8) {
       Logger::info(str::format("FSR 4 Vulkan features enabled: coopMatrix=", enableFsrCoopMatrix,
